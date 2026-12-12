@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+  <title>sigmund — Cortex</title>
+  <g fill="#ffb547">
+    <path fill-rule="evenodd" d="M46 6C38 4 31 8 28 16Q15 16 13 32C3 40 3 58 12 65Q13 82 28 83C32 92 38 96 46 94V73L37 64V82L29 74V55L21 47V65Q13 58 13 48Q13 40 21 34L29 42V24L37 17V50L46 59Z"/>
+    <g transform="translate(100 0) scale(-1 1)">
+      <path fill-rule="evenodd" d="M46 6C38 4 31 8 28 16Q15 16 13 32C3 40 3 58 12 65Q13 82 28 83C32 92 38 96 46 94V73L37 64V82L29 74V55L21 47V65Q13 58 13 48Q13 40 21 34L29 42V24L37 17V50L46 59Z"/>
+    </g>
+  </g>
+</svg>

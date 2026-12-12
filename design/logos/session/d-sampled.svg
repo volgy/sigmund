@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+  <title>sigmund — The Session / Sampled</title>
+  <g fill="#ffb547">
+    <circle cx="69" cy="22" r="8.5"/>
+    <path fill="none" stroke="#ffb547" stroke-width="6.8" stroke-linecap="round" stroke-linejoin="round" d="M8 42V47"/>
+    <path fill="none" stroke="#ffb547" stroke-width="6.8" stroke-linecap="round" stroke-linejoin="round" d="M18 35V46"/>
+    <path fill="none" stroke="#ffb547" stroke-width="6.8" stroke-linecap="round" stroke-linejoin="round" d="M28 23V41"/>
+    <path fill="none" stroke="#ffb547" stroke-width="6.8" stroke-linecap="round" stroke-linejoin="round" d="M38 20V32"/>
+    <path fill="none" stroke="#ffb547" stroke-width="6.8" stroke-linecap="round" stroke-linejoin="round" d="M48 31V43"/>
+    <path fill="none" stroke="#ffb547" stroke-width="6.8" stroke-linecap="round" stroke-linejoin="round" d="M58 39V47"/>
+    <path fill="none" stroke="#ffb547" stroke-width="6.8" stroke-linecap="round" stroke-linejoin="round" d="M68 37V40"/>
+    <path d="M5 56H60Q73 56 76 42L85 18H97L87 48Q81 67 60 67H5ZM14 72H25L21 83H10ZM63 72H74L78 83H67Z"/>
+  </g>
+</svg>

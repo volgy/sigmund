@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="-14 -14 128 128">
+  <title>sigmund — The Session / Sine</title>
+  <rect x="-14" y="-14" width="128" height="128" rx="26" fill="white"/>
+  <g fill="black">
+    <circle cx="67" cy="22" r="8.5"/>
+    <path fill="none" stroke="black" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round" d="M8 46C21 46 21 24 34 24S47 46 58 46C63 46 66 42 68 38"/>
+    <path d="M4 56H59C69 56 73 51 76 42L84 18H96L87 46C83 59 74 68 59 68H4ZM15 73H25L21 84H11ZM62 73H72L76 84H66Z"/>
+  </g>
+</svg>

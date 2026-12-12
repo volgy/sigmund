@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+  <title>sigmund — The Analyst</title>
+  <g fill="#ffb547">
+    <path fill-rule="evenodd" d="M12 36V32C12 23 17 16 24 15C30 7 40 4 50 4C60 4 70 7 76 15C83 16 88 23 88 32V36H78V32C78 17 63 10 50 10C37 10 22 17 22 32V36Z"/>
+    <path fill-rule="evenodd" d="M9 42H19A14 14 0 0 1 45 43H50V49H46A14 14 0 0 1 18 48H9ZM24 48A8 8 0 1 0 40 48A8 8 0 1 0 24 48Z"/>
+    <path fill-rule="evenodd" d="M13 54Q19 67 32 66L23 77Q13 72 13 54Z M28 80L38 75V94L28 87Z"/>
+    <g transform="translate(100 0) scale(-1 1)">
+      <path fill-rule="evenodd" d="M9 42H19A14 14 0 0 1 45 43H50V49H46A14 14 0 0 1 18 48H9ZM24 48A8 8 0 1 0 40 48A8 8 0 1 0 24 48Z"/>
+      <path fill-rule="evenodd" d="M13 54Q19 67 32 66L23 77Q13 72 13 54Z M28 80L38 75V94L28 87Z"/>
+    </g>
+    <path fill-rule="evenodd" d="M29 74Q39 58 50 59Q61 58 71 74Q60 75 50 68Q40 75 29 74Z M44 76H56V96L50 98L44 96Z"/>
+  </g>
+</svg>
