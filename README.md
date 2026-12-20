@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="design/logos/session/b-sine-black.svg" width="112" height="112" alt="A sine wave reclining on an analyst’s couch">
+  <img src="design/logo-bw.svg" width="112" height="112" alt="A sine wave reclining on an analyst’s couch">
   <br>
   sigmund
 </h1>
