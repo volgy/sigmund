@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
-  <title>sigmund — The Session / Divan</title>
-  <g fill="#ffb547">
-    <circle cx="69" cy="22" r="8.5"/>
-    <path fill="none" stroke="#ffb547" stroke-width="8.4" stroke-linecap="round" stroke-linejoin="round" d="M9 43C19 43 22 25 33 25S45 43 56 43C60 43 63 40 65 37"/>
-    <path d="M4 53H59Q67 53 72 43L84 17H96L82 48Q75 64 59 64H4Z M37 63H54L78 84H65L46 71L24 84H10Z"/>
-  </g>
-</svg>

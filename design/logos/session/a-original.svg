@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
-  <title>sigmund — The Session / Original</title>
-  <g fill="#ffb547">
-    <path fill-rule="evenodd" d="M6 58H60C68 58 71 54 75 42L83 18H96L86 51Q80 71 60 71H6ZM16 75H26L22 85H12ZM63 75H73L77 85H67Z"/>
-    <circle cx="67" cy="23" r="8"/>
-    <path fill="none" stroke="#ffb547" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" d="M10 46H18C28 46 28 27 38 27S48 50 54 46Q60 44 61 38"/>
-  </g>
-</svg>

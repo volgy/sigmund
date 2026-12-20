@@ -151,8 +151,8 @@ impl Scope {
         p.box_(rect(0., 57., width, 1.), STEEL);
         let _ = p.w.paint_svg(
             rect(16., 12., 32., 32.).bounds(),
-            "b-sine.svg".into(),
-            Some(include_bytes!("../../design/logos/session/b-sine.svg")),
+            "logo.svg".into(),
+            Some(include_bytes!("../../design/logo.svg")),
             TransformationMatrix::unit(),
             rgb(AMBER).into(),
             p.cx,
