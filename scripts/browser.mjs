@@ -6,7 +6,7 @@ const browser = await chromium.launch({
   args: ['--enable-unsafe-webgpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']
 });
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   page.on('pageerror', console.error);
   page.on('console', msg => console.log(msg.text()));
   // Observe the real worker responses, including the incremental file picker.
@@ -17,7 +17,9 @@ try {
         super(...args);
         this.addEventListener('message', ({ data }) => {
           const bytes = new Uint8Array(data);
-          window.replies.push({ size: bytes.length, text: new TextDecoder().decode(bytes.slice(0, 150)) });
+          window.replies.push({
+            worker: this, size: bytes.length, text: new TextDecoder().decode(bytes.slice(0, 150))
+          });
         });
       }
     };
@@ -38,14 +40,25 @@ try {
   await files.setInputFiles({ name: 'local.sigmf-data', mimeType: 'application/octet-stream',
     buffer: Buffer.alloc(65536, Buffer.from([64,0,0,64,192,0,0,192])) });
   await page.waitForFunction(() => replies.some(r => r.text.includes('local.sigmf-meta')));
-  await files.setInputFiles({ name: 'local.sigmf-meta', mimeType: 'application/json',
+  // The canvas button switches the picker from replacing files to adding companions.
+  // Give egui a frame to render the missing-file prompt before clicking “Add files…”.
+  await page.evaluate(() => new Promise(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  }));
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.mouse.click(426, 283)
+  ]);
+  await chooser.setFiles({ name: 'local.sigmf-meta', mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify({
       global: {'core:version':'1.2.6', 'core:datatype':'ci8', 'core:sample_rate':1e6},
       captures: [{'core:sample_start':0}], annotations: []
     })) });
   await page.waitForFunction(() => {
-    const opened = replies.findIndex(r => r.text.includes('local.sigmf-data'));
-    return opened >= 0 && replies.slice(opened + 1).some(r => r.size > 32768);
+    // A missing-file reply can also contain the dataset name. Require the same
+    // worker to produce a spectrum so a late demo image cannot pass the test.
+    const opened = replies.find(r => r.text.includes('local.sigmf-data'));
+    return opened && replies.some(r => r.worker === opened.worker && r.size > 32768);
   });
   assert.equal(posts, 0, 'browser local analysis must not send files or analysis requests');
 } finally {
