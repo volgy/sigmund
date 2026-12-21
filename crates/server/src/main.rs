@@ -1,4 +1,6 @@
 //! Read-only analysis service for explicitly configured library roots.
+mod config;
+
 use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
@@ -15,12 +17,10 @@ use sigmund_core::{
 };
 use std::{
     collections::BTreeMap,
-    env,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex},
 };
 use tokio::sync::Semaphore;
-use tower_http::services::ServeDir;
 
 use sigmund_storage::Root;
 
@@ -31,11 +31,15 @@ impl Libraries {
     fn add(&mut self, spec: &str) -> Result<()> {
         let (name, path) = spec
             .split_once('=')
-            .context("Use --library NAME=DIR or NAME=s3://bucket/prefix/")?;
+            .context("Expected NAME=DIR or NAME=s3://bucket/prefix/")?;
+        self.insert(name, path)
+    }
+
+    fn insert(&mut self, name: &str, path: &str) -> Result<()> {
         let name = name.trim();
         ensure!(
             !name.is_empty() && !path.is_empty() && !self.0.contains_key(name),
-            "Missing or duplicate library name or path"
+            "Empty library name or path, or duplicate name: {name:?}"
         );
         let root = if path.starts_with("s3://") {
             sigmund_storage::Location {
@@ -45,7 +49,8 @@ impl Libraries {
             }
             .root()?
         } else {
-            Root::disk(Path::new(path))?
+            Root::disk(Path::new(path))
+                .with_context(|| format!("Cannot open library {name:?} at {path:?}"))?
         };
         self.0.insert(name.into(), root);
         Ok(())
@@ -165,44 +170,19 @@ async fn embedded(uri: axum::http::Uri) -> Response {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut args = env::args().skip(1);
-    let mut roots = Libraries::default();
-    let mut bind = "127.0.0.1:8080".to_string();
-    let mut web = None;
-    let usage = "sigmund-server [--library NAME=DIR|s3://bucket/prefix/ ...] [--bind 127.0.0.1:8080] [--web DIR] | --version";
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--version" | "-V" => {
-                println!("sigmund-server {}", sigmund_core::BUILD);
-                return Ok(());
-            }
-            "--library" => roots.add(&args.next().context(usage)?)?,
-            "--bind" => bind = args.next().context(usage)?,
-            "--web" => web = Some(PathBuf::from(args.next().context(usage)?)),
-            "--help" | "-h" => {
-                println!("{usage}");
-                return Ok(());
-            }
-            _ => anyhow::bail!(usage),
-        }
-    }
+    let Some(config::Config { bind, roots }) = config::load()? else {
+        return Ok(());
+    };
     let library = Library::new(roots);
     let mut app = Router::new()
         .route("/api/v2/analysis", post(analyze))
         .layer(DefaultBodyLimit::max(16384));
-    #[cfg(not(feature = "embed-web"))]
-    let web = web.or_else(|| {
-        Path::new("dist/index.html")
-            .is_file()
-            .then(|| "dist".into())
-    });
     #[cfg(feature = "embed-web")]
-    if web.is_none() {
+    {
         app = app.fallback(axum::routing::get(embedded));
     }
-    if let Some(web) = web {
-        ensure!(web.join("index.html").is_file(), "Missing web index.html");
-        let assets = web.canonicalize()?;
+    if !cfg!(feature = "embed-web") && Path::new("dist/index.html").is_file() {
+        let assets = Path::new("dist").canonicalize()?;
         ensure!(
             library.roots.0.values().all(|root| match root {
                 Root::Disk(dir) => !dir.starts_with(&assets) && !assets.starts_with(dir),
@@ -210,9 +190,11 @@ async fn main() -> Result<()> {
             }),
             "Do not serve recordings as web assets"
         );
-        app = app.fallback_service(ServeDir::new(web));
+        app = app.fallback_service(tower_http::services::ServeDir::new(assets));
     }
-    let listener = tokio::net::TcpListener::bind(bind).await?;
+    let listener = tokio::net::TcpListener::bind(&bind)
+        .await
+        .with_context(|| format!("Cannot bind to {bind:?}"))?;
     println!(
         "Sigmund at http://{} • {} libraries • no authentication",
         listener.local_addr()?,

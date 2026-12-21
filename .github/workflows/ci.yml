@@ -105,9 +105,14 @@ jobs:
           mkdir -p "image/$arch" recordings
           cp "target/$PROFILE/sigmund-server" "image/$arch/"
           docker build -f Dockerfile -t sigmund:test image
-          docker run -d --name viewer -p 127.0.0.1:8080:8080 -v "$PWD/recordings:/recordings:ro" sigmund:test --library Lab=/recordings
+          docker run --rm --read-only sigmund:test --dump-config > server.toml
+          echo 'Lab = "/recordings"' >> server.toml
+          docker run -d --read-only --name viewer -p 127.0.0.1:8080:8080 \
+            -v "$PWD/recordings:/recordings:ro" -v "$PWD/server.toml:/etc/sigmund.toml:ro" \
+            -e SIGMUND_CONFIG=/etc/sigmund.toml sigmund:test
           trap 'docker logs viewer; docker rm -f viewer' EXIT
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/ | cmp dist/index.html -
+          docker logs viewer | grep -F '1 libraries'
           if [[ "$arch" == amd64 ]]; then
             npm install --prefix target/browser --ignore-scripts --no-audit playwright-core@1.55.1
             node scripts/browser.mjs

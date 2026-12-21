@@ -1,14 +1,15 @@
 // Run from the workspace, but launch the server with no dist/ in its working directory.
 import assert from 'node:assert/strict';
-import { spawn, execFile, execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { spawn, spawnSync, execFile, execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 
-const build = execFileSync(resolve(process.argv[2]), ['--version'], {encoding:'utf8'});
+const binary = resolve(process.argv[2]);
+const build = execFileSync(binary, ['--version'], {encoding:'utf8'});
 assert.match(build, /^sigmund-server \S+/);
 if (process.env.SIGMUND_RELEASE_TAG) {
   assert.equal(build.split(/\r?\n/)[0], 'sigmund-server ' + process.env.SIGMUND_RELEASE_TAG.slice(1));
@@ -21,9 +22,13 @@ writeFileSync(path, JSON.stringify({
 }));
 writeFileSync(join(dir, 'tone.sigmf-data'), Buffer.alloc(65536, Buffer.from([64,0,0,64,192,0,0,192])));
 
-async function check(args, test) {
-  const server = spawn(resolve(process.argv[2]), ['--bind','127.0.0.1:0',...args],
-    {cwd:dir, stdio:['ignore','pipe','inherit']});
+// Keep the developer's server configuration out of the temporary test server.
+const env = {...process.env};
+for (const key of ['CONFIG','BIND','DEFAULT_BIND','LIBRARIES']) delete env['SIGMUND_' + key];
+
+async function check(args, test, settings = {}) {
+  const server = spawn(binary, args,
+    {cwd:dir, env:{...env, SIGMUND_DEFAULT_BIND:'127.0.0.1:0', ...settings}, stdio:['ignore','pipe','inherit']});
   const exit = once(server, 'exit');
   const lines = createInterface({input:server.stdout});
   try {
@@ -31,7 +36,7 @@ async function check(args, test) {
       once(lines, 'line', {signal:AbortSignal.timeout(15000)}),
       exit.then(() => { throw Error('Server exited during startup'); })
     ]);
-    await test(line.match(/http:\/\/127\.0\.0\.1:\d+/)[0]);
+    await test(line.match(/http:\/\/127\.0\.0\.1:\d+/)[0], line);
   } finally {
     server.kill();
     await exit;
@@ -39,7 +44,17 @@ async function check(args, test) {
 }
 
 try {
-  await check(['--library','Lab='+dir], async url => {
+  const defaults = execFileSync(binary, ['--dump-config'],
+    {encoding:'utf8', env:{...env, SIGMUND_CONFIG:'missing.toml'}});
+  writeFileSync(join(dir, 'server.toml'), defaults);
+  await check(['--config','server.toml'], async (_, line) => assert.match(line, /0 libraries/));
+  writeFileSync(join(dir, 'server.toml'), 'bimd = "127.0.0.1:0"');
+  const invalid = spawnSync(binary, ['--config','server.toml'], {cwd:dir, env, encoding:'utf8', timeout:5000});
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /unknown field.*bimd/);
+
+  writeFileSync(join(dir, 'server.toml'), 'bind = "127.0.0.1:0"\n[libraries]\nLab = "."\n');
+  await check(['--config','server.toml'], async url => {
     for (const [name, mime] of [['index.html','text/html'],['worker.js','text/javascript'],
         ['sigmund.js','text/javascript'],['sigmund_bg.wasm','application/wasm']]) {
       const res = await fetch(url + '/' + (name === 'index.html' ? '' : name));
@@ -50,22 +65,26 @@ try {
     assert.equal((await fetch(url + '/tone.sigmf-data')).status, 404);
     execFileSync('cargo',['test','--locked','-p','sigmund-server','desktop_matches_server','--','--ignored'],
       {stdio:'inherit', env:{...process.env, SIGMUND_TEST_URL:url, SIGMUND_TEST_PATH:path}});
-  });
+  }, {SIGMUND_CONFIG:'missing.toml', SIGMUND_DEFAULT_BIND:'invalid'});
   if (process.argv.includes('--browser')) {
     await check([], async url => {
       await promisify(execFile)(process.execPath,['scripts/browser.mjs'],
         {env:{...process.env,SIGMUND_TEST_URL:url}});
     });
   }
-  const override = mkdtempSync(join(tmpdir(),'sigmund-web-'));
-  try {
-    writeFileSync(join(override, 'index.html'), 'custom viewer');
-    await check(['--web', override], async url => {
-      assert.equal(await (await fetch(url)).text(), 'custom viewer');
-    });
-  } finally {
-    rmSync(override,{recursive:true,force:true});
-  }
+  // An embedded build always serves the bundled viewer, even beside a local dist/.
+  mkdirSync(join(dir, 'dist'));
+  writeFileSync(join(dir, 'dist', 'index.html'), 'local viewer');
+  writeFileSync(join(dir, 'server.toml'), 'bind = "invalid"\n[libraries]\nLab = "."\n');
+  const settings = {SIGMUND_CONFIG:'server.toml', SIGMUND_BIND:'127.0.0.1:0',
+    SIGMUND_LIBRARIES:'First=.\nSecond=s3://example/data/'};
+  await check([], async (url, line) => {
+    assert.match(line, /2 libraries/);
+    assert.equal(await (await fetch(url)).text(), readFileSync(join('dist','index.html'), 'utf8'));
+  }, settings);
+  await check(['--bind', '127.0.0.1:0', '--library', 'Lab=.'], async (_, line) => {
+    assert.match(line, /1 libraries/);
+  }, {...settings, SIGMUND_BIND:'invalid'});
 } finally {
   rmSync(dir, {recursive:true, force:true});
 }

@@ -67,13 +67,69 @@ Visit [localhost:8080](http://localhost:8080) and choose **Open**. Under **This 
 
 Use one `--library` per named directory or S3 prefix. Names must be unique. Without libraries, the web viewer runs with browser-local files and the demo. Everyone with server access can browse every configured library. The server rejects symbolic links and paths outside a library. Keep metadata, datasets and collection members together in one folder. Reopen a recording if it changes or the server evicts its session.
 
-The default bind address is `127.0.0.1:8080`. Use `--bind` to change it. Development builds serve `dist/` if available and otherwise run the analysis API alone. After `trunk build --release`, run `cargo build --release --locked --workspace --features sigmund-server/embed-web` to embed the viewer. Rerun both commands after web changes. On macOS use `./macos/build.sh --features sigmund-server/embed-web` for the bundle. An explicit `--web DIR` overrides either default and requires an index.html. Keep static assets separate from the recording library.
+Release binaries and the Docker image always serve the embedded viewer. Builds without `embed-web` serve `dist/` from the working directory when `dist/index.html` exists and otherwise run the analysis API alone. Keep configuration files and recordings outside `dist/`. After `trunk build --release`, run `cargo build --release --locked --workspace --features sigmund-server/embed-web` to embed the viewer. Rerun both commands after web changes. On macOS use `./macos/build.sh --features sigmund-server/embed-web` for the bundle.
+
+### Server configuration
+
+The server reads settings at startup. **CLI options override environment variables, which override TOML, which overrides defaults.** The server reads a file only when you specify one. Relative paths use the server's working directory.
+
+| CLI | Environment | TOML | Default |
+|---|---|---|---|
+| `--config FILE` | `SIGMUND_CONFIG` | — | No file |
+| `--bind HOST:PORT` | `SIGMUND_BIND` | `bind` | `127.0.0.1:8080` locally, `0.0.0.0:8080` in Docker |
+| `--library NAME=PATH` | `SIGMUND_LIBRARIES` | `[libraries]` | No libraries |
+
+Generate a commented starter file with `sigmund-server --dump-config > server.toml`. The command prints defaults and examples even if the current configuration is invalid. Edit the file and run `sigmund-server --config server.toml`.
+
+```toml
+bind = "127.0.0.1:8080"
+
+[libraries]
+Lab = "/recordings"
+"Field tests" = "/mnt/field"
+Archive = "s3://my-bucket/recordings/"
+```
+
+The highest-priority source that specifies libraries supplies the **entire list**. Repeat `--library` or put one `NAME=PATH` per line in `SIGMUND_LIBRARIES`. An empty `SIGMUND_LIBRARIES` clears the file's libraries.
+
+### Container configuration
+
+For a single library, pass `-e SIGMUND_LIBRARIES=Lab=/recordings` before the image name or use the CLI example above. For multiple libraries, mount a TOML file read-only. Generate the template on the host, uncomment `Lab = "/recordings"` and use paths as seen inside the container.
+
+```sh
+docker run --rm ghcr.io/volgy/sigmund:latest --dump-config > server.toml
+# Edit server.toml before starting the server.
+docker run --rm --init --read-only -p 127.0.0.1:8080:8080 \
+  --mount "type=bind,src=$PWD/server.toml,dst=/etc/sigmund.toml,readonly" \
+  --mount "type=bind,src=/path/to/recordings,dst=/recordings,readonly" \
+  -e SIGMUND_CONFIG=/etc/sigmund.toml ghcr.io/volgy/sigmund:latest
+```
+
+Leave `bind` commented out to use the image's `SIGMUND_DEFAULT_BIND=0.0.0.0:8080`. Change the host port with `-p 127.0.0.1:9000:8080`. Binding to loopback **inside** the container prevents Docker's published port from reaching the server.
 
 ## AWS S3
 
 On desktop, choose **Files → Locations → Add location…** or **Open… → Add location…**. Enter a name and an S3 URI such as `s3://my-bucket/recordings/`. Set the region and AWS profile if needed. Sigmund saves these settings in `locations.json` in the platform user configuration directory. In **Open…**, the **…** menu lets you edit or forget a location. Neither operation changes the bucket.
 
-The desktop app and server use the [AWS SDK credential chain](https://docs.aws.amazon.com/sdk-for-rust/latest/dg/credproviders.html). Configure the AWS region and credentials on the machine running the analysis. For the server, prefer a role scoped to the configured prefixes. Browsing requires `s3:ListBucket` and reading requires `s3:GetObject`. The web viewer has no AWS credentials. For an S3-only container, omit the recording mount and pass the S3 library argument after the image name.
+**Server setup.** All S3 libraries share the server's [AWS SDK credential chain](https://docs.aws.amazon.com/sdk-for-rust/latest/dg/credproviders.html) and [region](https://docs.aws.amazon.com/sdk-for-rust/latest/dg/region.html). Keep credentials out of `server.toml`. The browser needs no AWS credentials. Everyone who can reach the server can browse its libraries.
+
+Prefer an IAM role scoped to the library prefixes. Grant [`s3:ListBucket` on the bucket and `s3:GetObject` on the recording objects](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html). For local use, select an existing AWS profile and the bucket's region. For example, with a profile named `lab` and an S3 library in `server.toml`, run
+
+```sh
+AWS_PROFILE=lab AWS_REGION=us-east-1 sigmund-server --config server.toml
+```
+
+If the profile already sets the region, omit `AWS_REGION`. The SDK checks access key environment variables before profile credentials. Open the library in the viewer to verify access. The server contacts S3 only when you first use the library.
+
+**Docker.** Setting `AWS_PROFILE` alone does not give the container access to the host's AWS files. Use a workload role when available. For a file-based profile, mount a dedicated [AWS credentials file](https://docs.aws.amazon.com/sdkref/latest/guide/file-location.html) containing only the `[lab]` credentials, readable by UID 10001. This S3-only example needs no recording mount.
+
+```sh
+docker run --rm --init --read-only -p 127.0.0.1:8080:8080 \
+  --mount "type=bind,src=$HOME/.aws/sigmund-credentials,dst=/run/secrets/aws-credentials,readonly" \
+  -e AWS_SHARED_CREDENTIALS_FILE=/run/secrets/aws-credentials \
+  -e AWS_PROFILE=lab -e AWS_REGION=us-east-1 \
+  ghcr.io/volgy/sigmund:latest --library Archive=s3://my-bucket/recordings/
+```
 
 Sigmund reads metadata, then requests sample ranges on demand. S3 previews progressively refine while you browse. The process shares a 256 MiB in-memory range cache and up to 16 concurrent transfers. A large PSD selection can read the entire selected interval, including other interleaved channels. Above 64 MiB, check the estimate and click **Run analysis**. **Cancel analysis** stops further batches. Actual network traffic depends on cached ranges and retries.
 
