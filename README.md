@@ -9,16 +9,41 @@ Sigmund is a Rust viewer for recorded complex I/Q. The native desktop and WebAss
 
 **Open a recording and Sigmund runs the analysis where the samples live.** Desktop files use a native worker thread. Browser files stay in a Web Worker. Recordings selected from the server catalog use the server's Rust engine. The viewer receives recording details, spectral intensities and cursor results. If a server request fails, use **Retry**. There is no automatic fallback to transferring the recording.
 
+## Install a release
+
+Download the archive for your platform from [GitHub Releases](https://github.com/volgy/sigmund/releases). Each includes the desktop viewer and a standalone server with the web viewer built in.
+
+| Platform | Archive | Executables |
+|---|---|---|
+| Windows x86-64 | ZIP | `sigmund.exe`, `sigmund-server.exe` |
+| macOS 15+ Apple Silicon | ZIP | `Sigmund.app/Contents/MacOS/{sigmund,sigmund-server}` |
+| Linux x86-64 or ARM64 | tar.gz | `sigmund`, `sigmund-server` |
+
+Linux packages are built on Ubuntu 24.04. The macOS bundle is ad hoc signed and has no Apple notarization. Windows binaries are unsigned.
+
+Launch the desktop viewer directly, or run `sigmund-server --recordings /path/to/recordings` and open [localhost:8080](http://localhost:8080). On macOS, after moving the app to Applications, use `/Applications/Sigmund.app/Contents/MacOS/sigmund-server`.
+
+The server image supports Linux amd64 and arm64. Mount the recording library read-only and make sure UID 10001 can read it.
+
+```sh
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -v /path/to/recordings:/recordings:ro ghcr.io/volgy/sigmund:latest
+```
+
+The server has no authentication or TLS. Keep it on loopback or behind a trusted access layer.
+
 ## Start on desktop
 
-Install Rust with rustup. The repository pins the toolchain. On macOS install the Xcode command line tools. From the workspace root, run the eight-channel demo or supply a local file.
+Install Rust with rustup. The repository pins the toolchain. On macOS install the Xcode command line tools. On Windows use the MSVC toolchain and install Visual Studio Build Tools with **Desktop development with C++**, including the Windows SDK.
+
+From the workspace root, run the eight-channel demo or supply a local file. In PowerShell, quote paths with spaces, for example `cargo run --locked -p sigmund -- "C:\IQ recordings\tone.sigmf-meta"`.
 
 ```sh
 cargo run --locked -p sigmund
 cargo run --locked -p sigmund -- /path/to/recording.sigmf-meta
 ```
 
-On macOS, `./macos/build.sh` builds an ad hoc signed development bundle under `target/release/sigmund.app`.
+On macOS, `./macos/build.sh` builds an ad hoc signed development bundle under `target/release/Sigmund.app`.
 
 ## Run the web viewer and server
 
@@ -34,7 +59,11 @@ Visit [localhost:8080](http://localhost:8080) and choose **Open**. The browser d
 
 The server lists regular `.sigmf-meta` and `.sigmf-collection` files directly inside the specified directory. Keep the corresponding data and collection members there too. The server rejects symlinked files. It reads recordings without modifying them. Reopen a recording if it changes.
 
-The default bind address is `127.0.0.1:8080`. Use `--bind` to change it and `--web` to override the default `dist` directory. Without a web build, the service still works with the desktop app. Keep the static assets separate from the recording library. **This development server has no authentication or TLS.** Keep it on loopback or behind a trusted access layer. It implements the Sigmund analysis API. An ordinary HTTP file listing alone cannot perform the analysis.
+The default bind address is `127.0.0.1:8080`. Use `--bind` to change it. Development builds serve `dist/` if available and otherwise run the analysis API alone. After `trunk build --release`, run `cargo build --release --locked --workspace --features sigmund-server/embed-web` to embed the viewer. Rerun both commands after web changes. On macOS use `./macos/build.sh --features sigmund-server/embed-web` for the bundle. An explicit `--web DIR` overrides either default and requires an index.html. Keep static assets separate from the recording library.
+
+## Release process
+
+Pull requests and pushes to main test all four native targets and build the web viewer once. Use **Actions → Build and test → Run workflow** to rehearse packaging without publishing. See [the release checklist](RELEASING.md).
 
 ## Adjust the workspace
 
@@ -44,7 +73,7 @@ Drag the left edge of **Analysis** to change its width or the top edge of **Trac
 
 1. Select **Open** or press **O**. On desktop, select either half of a SigMF pair or a collection. In the browser's local picker, select both metadata and data together, including every member of a collection.
 2. Click a track to make it active. Move the cursor to see time, frequency and level. **Peak offset** and **Peak level** report the strongest FFT bin across the full bandwidth at that time.
-3. Scroll to zoom at the pointer. Right-drag or Command-drag to pan. Drag the time bar to jump. Hold Alt or Option while scrolling to zoom in frequency.
+3. Scroll to zoom at the pointer. Right-drag or Ctrl-drag (Command-drag on macOS) to pan. Drag the time bar to jump. Hold Alt or Option while scrolling to zoom in frequency.
 4. Drag across a burst to mark A and B. Drag near either marker to refine the selection. **Focus** zooms to it. **Back** restores the prior view.
 5. In **Trace**, switch from **Full band** to **Selected band** to shift and filter the signal. Press **T** to toggle bands. Drag the shaded band to retune or Shift-drag for a fresh selection. Escape clears the selection and restores **Full band**.
 6. Choose **I/Q**, **Amplitude**, **Phase** or **Frequency** for a time trace. Choose **PSD** for the active channel's power spectral density. Hover over the curve to read frequency and density at the strongest bin under the pointer. **Copy readings** copies the cursor measurements.

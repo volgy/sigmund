@@ -1,7 +1,10 @@
 [package]
 name = "sigmund-server"
-version = "0.2.0"
+version.workspace = true
 edition = "2024"
+
+[features]
+embed-web = []
 
 [dependencies]
 sigmund-core.workspace = true

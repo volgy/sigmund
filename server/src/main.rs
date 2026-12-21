@@ -126,18 +126,44 @@ async fn analyze(State(library): State<Arc<Library>>, body: Bytes) -> Response {
     }
 }
 
+#[cfg(feature = "embed-web")]
+async fn embedded(uri: axum::http::Uri) -> Response {
+    // Trunk.toml disables filename hashing. Only serve the viewer's known assets.
+    let (mime, data): (&str, &'static [u8]) = match uri.path() {
+        "/" | "/index.html" => (
+            "text/html; charset=utf-8",
+            include_bytes!("../../dist/index.html"),
+        ),
+        "/worker.js" => ("text/javascript", include_bytes!("../../dist/worker.js")),
+        "/sigmund.js" => ("text/javascript", include_bytes!("../../dist/sigmund.js")),
+        "/sigmund_bg.wasm" => (
+            "application/wasm",
+            include_bytes!("../../dist/sigmund_bg.wasm"),
+        ),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        data,
+    )
+        .into_response()
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = env::args().skip(1);
     let mut root = None;
     let mut bind = "127.0.0.1:8080".to_string();
-    let mut web = PathBuf::from("dist");
+    let mut web = None;
     let usage = "sigmund-server --recordings DIR [--bind 127.0.0.1:8080] [--web dist]";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--recordings" => root = Some(PathBuf::from(args.next().context(usage)?)),
             "--bind" => bind = args.next().context(usage)?,
-            "--web" => web = args.next().context(usage)?.into(),
+            "--web" => web = Some(PathBuf::from(args.next().context(usage)?)),
             "--help" | "-h" => {
                 println!("{usage}");
                 return Ok(());
@@ -149,7 +175,18 @@ async fn main() -> Result<()> {
     let mut app = Router::new()
         .route("/api/v1/analysis", post(analyze))
         .layer(DefaultBodyLimit::max(16384));
-    if web.join("index.html").is_file() {
+    #[cfg(not(feature = "embed-web"))]
+    let web = web.or_else(|| {
+        Path::new("dist/index.html")
+            .is_file()
+            .then(|| "dist".into())
+    });
+    #[cfg(feature = "embed-web")]
+    if web.is_none() {
+        app = app.fallback(axum::routing::get(embedded));
+    }
+    if let Some(web) = web {
+        ensure!(web.join("index.html").is_file(), "Missing web index.html");
         ensure!(
             !library.root.starts_with(web.canonicalize()?),
             "Do not serve recordings as web assets"
