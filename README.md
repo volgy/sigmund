@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="design/logo-bw.svg" width="112" height="112" alt="A sine wave reclining on an analyst’s couch">
+  <a href="https://volgy.github.io/sigmund/" title="Open Sigmund in your browser"><img src="design/logo-bw.svg" width="112" height="112" alt="Open Sigmund in your browser"></a>
   <br>
   sigmund
 </h1>
