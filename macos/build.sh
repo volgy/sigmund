@@ -2,7 +2,7 @@
 # Local development bundle. Signing uses the ad hoc identity.
 set -eu
 cd "$(dirname "$0")/.."
-cargo build --release --locked --target-dir target
+cargo build -p sigmund --release --locked --target-dir target
 contents=target/release/sigmund.app/Contents
 mkdir -p "$contents/MacOS" "$contents/Resources" target/sigmund.iconset
 cp target/release/sigmund "$contents/MacOS/sigmund"

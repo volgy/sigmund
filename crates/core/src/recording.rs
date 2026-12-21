@@ -1,12 +1,11 @@
 //! A frame contains one complex sample per lane. Session coordinates are relative
 //! to the first stored frame. Metadata indices retain their original offset.
+use crate::storage::Input;
 use anyhow::{Context, Result, bail, ensure};
 use rustfft::num_complex::Complex32 as C;
 use sha2::{Digest, Sha256, Sha512};
 use sigmf::{collection::Collection, global::ExtensionDeclaration, meta::Metadata};
 use std::{
-    fs::{self, File},
-    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -94,10 +93,10 @@ pub struct Source {
     pub meta: Option<Metadata>,
 }
 enum Data {
-    File(File),
+    File(Input),
     Synthetic(Vec<Vec<C>>),
 }
-#[derive(PartialEq, Clone)]
+#[derive(PartialEq, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Segment {
     pub start: u64,
     pub freq: Option<f64>,
@@ -191,16 +190,17 @@ pub fn is_sigmf(path: &Path) -> bool {
         Some("sigmf-meta" | "sigmf-data" | "sigmf-collection" | "sigmf")
     )
 }
-fn read_metadata(p: &Path) -> Result<Vec<u8>> {
-    let info = fs::metadata(p).with_context(|| format!("Cannot read {}", p.display()))?;
-    ensure!(
-        info.is_file() && info.len() <= 64 * 1024 * 1024,
-        "Expected a metadata file up to 64 MiB"
-    );
-    Ok(fs::read(p)?)
-}
 impl Session {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(p: &Path, raw: Option<Raw>) -> Result<Arc<Self>> {
+        Self::resolve(p, raw, Input::disk)
+    }
+
+    pub fn resolve(
+        p: &Path,
+        raw: Option<Raw>,
+        open: impl Fn(&Path) -> Result<Input>,
+    ) -> Result<Arc<Self>> {
         let mut sources = Vec::new();
         let mut digest = Sha256::new();
         digest.update(b"sigmund-overview-v1");
@@ -208,7 +208,7 @@ impl Session {
         let mut collection = None;
         match p.extension().and_then(|x| x.to_str()) {
             Some("sigmf-collection") => {
-                let bytes = read_metadata(p)?;
+                let bytes = open(p)?.metadata_bytes()?;
                 let col = Collection::from_slice(&bytes)?.collection;
                 extensions(col.extensions.as_deref())?;
                 digest.update(&bytes);
@@ -236,7 +236,7 @@ impl Session {
                 digest.update(format!("{r:?}"));
                 (path.clone(), r.clone(), None)
             } else {
-                let bytes = read_metadata(&path)?;
+                let bytes = open(&path)?.metadata_bytes()?;
                 if let Some(hash) = hash {
                     ensure!(
                         format!("{:x}", Sha512::digest(&bytes)).eq_ignore_ascii_case(&hash),
@@ -281,20 +281,12 @@ impl Session {
                 "Choose between 1 and 64 channels in total"
             );
             let fmt = Format::parse(&desc.datatype)?;
-            let file =
-                File::open(&data).with_context(|| format!("Cannot open {}", data.display()))?;
-            let info = file.metadata()?;
-            ensure!(info.is_file(), "Expected a regular file");
-            digest.update(format!(
-                "{:?} {} {:?}",
-                data.canonicalize()?,
-                info.len(),
-                info.modified()?
-            ));
+            let file = open(&data)?;
+            digest.update(&file.identity);
             let stride = (fmt.width * 2 * desc.lanes) as u64;
-            let len = info.len() / stride;
+            let len = file.size / stride;
             ensure!(
-                len > 0 && info.len() % stride == 0,
+                len > 0 && file.size % stride == 0,
                 "Empty recording or truncated I/Q frame"
             );
             let offset = meta.as_ref().and_then(|m| m.global().offset).unwrap_or(0);

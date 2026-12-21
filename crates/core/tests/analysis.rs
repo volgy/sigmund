@@ -1,0 +1,414 @@
+use rustfft::num_complex::Complex32 as C;
+use serde_json::json;
+use sha2::{Digest, Sha512};
+use sigmund_core::{
+    analysis::*,
+    dsp::*,
+    recording::{Raw, Session},
+};
+use std::fs;
+
+fn raw(lanes: usize) -> Raw {
+    Raw {
+        lanes,
+        datatype: "ci16_le".into(),
+        rate: 10e6,
+        center: 915e6,
+    }
+}
+
+#[test]
+fn collections_match_interleaved_recordings() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    let write = |name: &str, lanes: usize, bytes: &[u8]| {
+        let meta=json!({"global":{"core:version":"1.2.6","core:datatype":"ci8","core:sample_rate":1e6,"core:num_channels":lanes,"core:offset":100},
+        "captures":[{"core:sample_start":100,"core:frequency":42e6},{"core:sample_start":102,"core:global_index":104}],
+        "annotations":[{"core:sample_start":101,"core:label":"burst"}]}).to_string();
+        fs::write(file(&format!("{name}.sigmf-meta")), &meta).unwrap();
+        fs::write(file(&format!("{name}.sigmf-data")), bytes).unwrap();
+        format!("{:x}", Sha512::digest(meta))
+    };
+    write("both", 2, &[0, 1, 255, 254, 2, 3, 253, 252, 4, 5, 251, 250]);
+    let h1 = write("a.0", 1, &[0, 1, 2, 3, 4, 5]);
+    let h2 = write("b", 1, &[255, 254, 253, 252, 251, 250]);
+    let col = file("array.sigmf-collection");
+    fs::write(&col,json!({"collection":{"core:version":"1.2.6","core:streams":[{"name":"a.0","hash":h1},["b",h2]]}}).to_string()).unwrap();
+    let a = Session::open(&file("both.sigmf-data"), None).unwrap();
+    let b = Session::open(&col, None).unwrap();
+    assert_eq!(a.len, 3);
+    assert_eq!(b.channels.len(), 2);
+    let full = a.source(0).read(0, 3, &[0, 1], 0).unwrap();
+    for (i, x) in full.iter().enumerate() {
+        assert_eq!(*x, b.source(i).read(0, 3, &[0], 0).unwrap()[0]);
+        assert_eq!(x[2], C::default());
+        assert_eq!(b.source(i).segment(2).1.index, 104);
+        assert_eq!(b.source(i).segment(2).1.freq, None);
+    }
+    assert_eq!(full[1][0], C::new(-1., -2.) / 128.);
+    assert_eq!(
+        a.source(0).read(2, 1, &[1], 1).unwrap()[0][0],
+        C::new(-5., -6.) / 128.
+    );
+    fs::write(file("b.sigmf-meta"), b"changed").unwrap();
+    assert!(
+        Session::open(&col, None)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("hash mismatch")
+    );
+    fs::remove_file(file("a.0.sigmf-data")).unwrap();
+    assert!(Session::open(&col, None).is_err());
+}
+#[test]
+fn complex_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("test.iq");
+    for (kind, width, bits) in [
+        ("i8", 1, 192u64),
+        ("u8", 1, 64),
+        ("i16", 2, 49152),
+        ("u16", 2, 16384),
+        ("i32", 4, 0xc0000000),
+        ("u32", 4, 0x40000000),
+        ("f32", 4, (-0.5f32).to_bits() as u64),
+        ("f64", 8, (-0.5f64).to_bits()),
+    ] {
+        for endian in ["_be", "_le"] {
+            let mut v = bits.to_le_bytes()[..width].to_vec();
+            if endian == "_be" {
+                v.reverse()
+            }
+            fs::write(&p, v.repeat(2)).unwrap();
+            let mut params = raw(1);
+            params.datatype = format!("c{kind}{}", if width == 1 { "" } else { endian });
+            let session = Session::open(&p, Some(params)).unwrap();
+            assert_eq!(
+                session.source(0).read(0, 1, &[0], 0).unwrap()[0][0],
+                C::new(-0.5, -0.5)
+            );
+        }
+    }
+    for bytes in [vec![], vec![0; 7]] {
+        fs::write(&p, bytes).unwrap();
+        assert!(Session::open(&p, Some(raw(2))).is_err())
+    }
+}
+#[test]
+fn calibrated_fft_and_block_consistent_filter() {
+    let tone = |i: usize, f: f64| {
+        C::from_polar(0.5, (std::f64::consts::TAU * (i as f64 * f).fract()) as f32)
+    };
+    let n = 2048;
+    let x = (0..n * 4)
+        .map(|i| tone(i, -0.125) + tone(i, 0.25))
+        .collect::<Vec<_>>();
+    for window in 0..4 {
+        let v = Analyzer::new(Settings {
+            window,
+            ..Settings::default()
+        })
+        .spectrum(&x[..n]);
+        for bin in [n * 3 / 8, n * 3 / 4] {
+            assert!((v[bin] + 6.0206).abs() < 0.001)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("signal");
+    fs::write(
+        &p,
+        x.iter()
+            .flat_map(|z| [z.re, z.im])
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let s = Session::open(
+        &p,
+        Some(Raw {
+            datatype: "cf32_le".to_string(),
+            ..raw(1)
+        }),
+    )
+    .unwrap();
+    let probe = |time| {
+        Detail::read(
+            Probe {
+                time,
+                channel: 0,
+                cfg: Settings::default(),
+                span: n,
+                band: Some(Band {
+                    center: -0.125,
+                    width: 0.05,
+                }),
+            },
+            s.source(0),
+            0,
+        )
+        .unwrap()
+    };
+    let a = probe(3000);
+    let b = probe(3101);
+    for (&z, &other) in a.iq[101..].iter().zip(&b.iq) {
+        assert!((z - C::new(0.5, 0.)).norm() < 1e-4);
+        assert!((z - other).norm() < 1e-5);
+    }
+}
+#[test]
+fn tiles_and_cursor_agree_on_negative_frequency() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tone");
+    let cycle = [16384i16, 0, 0, -16384, -16384, 0, 0, 16384];
+    fs::write(
+        &path,
+        cycle
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect::<Vec<_>>()
+            .repeat(4096),
+    )
+    .unwrap();
+    let session = Session::open(&path, Some(raw(1))).unwrap();
+    let cfg = Settings::default();
+    let tile = Tile {
+        channel: 0,
+        start: 4096,
+        step: 64,
+        cfg,
+        first_bin: 0,
+        bins: cfg.n,
+    };
+    let Reply::Image(_, bytes) = session.analyze(Job::Image(tile)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(bytes.len(), WIDTH * HEIGHT);
+    for x in 0..WIDTH {
+        let peak = (0..HEIGHT).max_by_key(|y| bytes[y * WIDTH + x]).unwrap();
+        assert_eq!(peak, HEIGHT - 1 - HEIGHT / 4);
+        assert!((db(bytes[peak * WIDTH + x]) + 6.02).abs() < 0.34);
+    }
+    let probe = Probe {
+        time: 4096,
+        channel: 0,
+        cfg,
+        span: 4096,
+        band: None,
+    };
+    let Reply::Trace { spectrum, .. } = session.analyze(Job::Trace(probe)).unwrap() else {
+        panic!()
+    };
+    assert!((spectrum[cfg.n / 4] + 6.0206).abs() < 0.001);
+    for invalid in [
+        Tile { channel: 1, ..tile },
+        Tile { step: 0, ..tile },
+        Tile { bins: 128, ..tile },
+        Tile {
+            first_bin: usize::MAX,
+            ..tile
+        },
+        Tile {
+            cfg: Settings { overlap: 0, ..cfg },
+            ..tile
+        },
+    ] {
+        assert!(session.analyze(Job::Image(invalid)).is_err());
+    }
+    assert!(
+        session
+            .analyze(Job::Trace(Probe { time: -1, ..probe }))
+            .is_err()
+    );
+}
+
+#[test]
+#[ignore = "requires sparse-file support"]
+fn large_file_tile_uses_64_bit_offsets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("large");
+    // A sparse file with the last block beyond the 32-bit sample boundary.
+    let count = (1u64 << 32) + 4096;
+    let file = fs::File::create(&path).unwrap();
+    file.set_len(count * 4).unwrap();
+    let s = Session::open(&path, Some(raw(1))).unwrap();
+    let job = Job::Image(Tile {
+        channel: 0,
+        start: count - 128,
+        step: 1,
+        cfg: Settings::default(),
+        first_bin: 0,
+        bins: 2048,
+    });
+    let Reply::Image(_, data) = s.analyze(job).unwrap() else {
+        panic!()
+    };
+    assert!(data.iter().all(|&v| v == 0));
+}
+
+fn psd(session: &Session, request: PsdRequest) -> PsdBatch {
+    let Reply::Psd(batch) = session.analyze(Job::Psd(request)).unwrap() else {
+        panic!()
+    };
+    batch
+}
+
+#[test]
+fn welch_density_integrates_to_signal_power_and_tracks_tuning() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tone");
+    let cycle = [16384i16, 0, 0, -16384, -16384, 0, 0, 16384];
+    fs::write(
+        &path,
+        cycle
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect::<Vec<_>>()
+            .repeat(8192),
+    )
+    .unwrap();
+    let session = Session::open(&path, Some(raw(1))).unwrap();
+    for window in 0..4 {
+        for n in [256, 2048, 8192] {
+            let cfg = Settings {
+                n,
+                window,
+                overlap: 2,
+            };
+            let request = PsdRequest {
+                channel: 0,
+                cfg,
+                start: 4096,
+                end: 28672,
+                band: None,
+            };
+            for end in [4196, 28672] {
+                let batch = psd(&session, PsdRequest { end, ..request });
+                assert_eq!(batch.next, end);
+                let power =
+                    batch.sum.iter().sum::<f64>() * session.rate / n as f64 / batch.windows as f64;
+                assert!((power - 0.25).abs() < 1e-5, "{power}");
+                let peak = batch
+                    .sum
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .unwrap()
+                    .0;
+                assert_eq!(peak, n / 4);
+                if end == 28672 && window == 0 {
+                    let expected = 0.25 / (1.5 * session.rate / n as f64);
+                    assert!((batch.sum[peak] / batch.windows as f64 / expected - 1.).abs() < 1e-5);
+                }
+            }
+        }
+    }
+    let query = PsdRequest {
+        channel: 0,
+        cfg: Settings::default(),
+        start: 4096,
+        end: 8192,
+        band: Some(Band {
+            center: -0.25,
+            width: 0.125,
+        }),
+    };
+    let batch = psd(&session, query);
+    let dc =
+        batch.sum[query.cfg.n / 2] * session.rate * 1.5 / query.cfg.n as f64 / batch.windows as f64;
+    assert!((dc - 0.25).abs() < 1e-5);
+    for invalid in [
+        PsdRequest { end: 4096, ..query },
+        PsdRequest {
+            channel: 1,
+            ..query
+        },
+        PsdRequest {
+            end: u64::MAX,
+            ..query
+        },
+        PsdRequest {
+            band: Some(Band {
+                width: 0.,
+                center: 0.,
+            }),
+            ..query
+        },
+    ] {
+        assert!(session.analyze(Job::Psd(invalid)).is_err());
+    }
+}
+
+#[test]
+fn welch_restarts_at_capture_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let meta = dir.path().join("retune.sigmf-meta");
+    let metadata = json!({
+        "global": {"core:version":"1.2.6", "core:datatype":"ci8", "core:sample_rate":1e6},
+        "annotations": [],
+        "captures": [
+            {"core:sample_start":0, "core:frequency":915e6},
+            {"core:sample_start":3000, "core:frequency":920e6}
+        ]
+    });
+    fs::write(&meta, metadata.to_string()).unwrap();
+    let mut samples = [64, 0].repeat(3000);
+    samples.resize(2 * 3100, 0);
+    fs::write(meta.with_extension("sigmf-data"), samples).unwrap();
+    let session = Session::open(&meta, None).unwrap();
+    let request = PsdRequest {
+        channel: 0,
+        cfg: Settings::default(),
+        start: 0,
+        end: 3100,
+        band: None,
+    };
+    let first = psd(&session, request);
+    assert_eq!((first.next, first.windows), (3000, 1));
+    assert!(first.sum[request.cfg.n / 2] > 0.);
+    let last = psd(
+        &session,
+        PsdRequest {
+            start: first.next,
+            ..request
+        },
+    );
+    assert_eq!((last.next, last.windows), (request.end, 1));
+    assert!(last.sum.iter().all(|&power| power == 0.));
+}
+
+#[test]
+fn welch_batches_preserve_overlap_and_average_in_linear_units() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("levels");
+    let n = 1024;
+    let frames = 524288;
+    let mut data = [0, 64, 0, 0].repeat(frames / 2);
+    data.resize(frames * 4, 0);
+    fs::write(&path, data).unwrap();
+    let s = Session::open(&path, Some(raw(1))).unwrap();
+    for overlap in [1, 2, 4] {
+        let mut req = PsdRequest {
+            channel: 0,
+            cfg: Settings {
+                n,
+                window: 3,
+                overlap,
+            },
+            start: 0,
+            end: frames as u64,
+            band: None,
+        };
+        let mut power = 0.;
+        let mut windows = 0;
+        while req.start < req.end {
+            let batch = psd(&s, req);
+            assert!(batch.next > req.start);
+            power += batch.sum.iter().sum::<f64>();
+            windows += batch.windows;
+            req.start = batch.next;
+        }
+        assert_eq!(windows, 1 + (frames - n) / (n / overlap));
+        assert!((power / windows as f64 * s.rate / n as f64 - 0.125).abs() < 1e-6);
+    }
+}

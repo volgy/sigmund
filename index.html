@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sigmund · Signal analysis</title>
+  <link data-trunk rel="rust" data-bin="sigmund">
+  <link data-trunk rel="copy-file" href="worker.js">
+  <style>
+    html,body,canvas { width:100%; height:100%; margin:0; display:block; overflow:hidden; background:#0b1016; }
+    #loading { position:absolute; top:45%; width:100%; text-align:center; font:15px system-ui; color:#97dedd; }
+  </style>
+</head>
+<body>
+  <canvas id="scope"></canvas><div id="loading">Loading Sigmund…</div>
+  <input id="files" type="file" multiple hidden>
+</body>
+</html>
