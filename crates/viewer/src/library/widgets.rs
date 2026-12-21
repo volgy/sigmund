@@ -1,5 +1,31 @@
 use super::*;
 
+pub(super) fn alert(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
+    let accent = Color32::from_rgb(255, 139, 124);
+    Frame::new()
+        .fill(Color32::from_rgb(60, 31, 37))
+        .stroke(Stroke::new(1., Color32::from_rgb(196, 83, 78)))
+        .corner_radius(8.)
+        .inner_margin(11)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
+                ui.painter().circle_filled(rect.center(), 8.5, accent);
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    "!",
+                    FontId::monospace(15.),
+                    Color32::from_rgb(48, 15, 21),
+                );
+                ui.label(RichText::new(title).size(16.).strong().color(accent));
+            });
+            body(ui);
+        });
+    ui.add_space(3.);
+}
+
 pub(super) fn section(ui: &mut Ui, text: &str) {
     ui.add_space(5.);
     ui.label(RichText::new(text).monospace().size(11.).color(ICE));
@@ -12,12 +38,16 @@ pub(super) fn tool(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
     icon.paint(
         ui.painter(),
         Rect::from_center_size(r.rect.center(), Vec2::splat(15.)),
-        if r.hovered() { ICE } else { PAPER },
+        if r.hovered() || icon == Icon::Loaded {
+            ICE
+        } else {
+            PAPER
+        },
     );
     r
 }
 
-pub(super) fn row(ui: &mut Ui, icon: Icon, name: &str, tag: &str, active: bool) -> Response {
+pub(crate) fn row(ui: &mut Ui, icon: Icon, name: &str, tag: &str, active: bool) -> Response {
     let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::click());
     res.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), active, name));
     let res = res.on_hover_cursor(CursorIcon::PointingHand);
@@ -91,6 +121,7 @@ pub(super) fn row(ui: &mut Ui, icon: Icon, name: &str, tag: &str, active: bool) 
 }
 
 pub(super) enum FolderAction {
+    Add(Location),
     Locations,
     ShowInFiles,
 }
@@ -103,6 +134,7 @@ impl Folder {
         active: Option<&Location>,
         request: &mut Option<Request>,
         can_show_in_files: bool,
+        members: Option<&[String]>,
     ) -> Option<FolderAction> {
         let mut action = None;
         let label = local_name.unwrap_or(&self.loc.library);
@@ -265,8 +297,34 @@ impl Folder {
                     } else {
                         (Icon::Spectrum, recording(&e.name), "IQ")
                     };
-                    let response =
-                        row(ui, icon, name, tag, Some(i) == index).on_hover_text(&e.name);
+                    let response = if let Some(paths) = members
+                        && tag == "IQ"
+                        && !e.name.ends_with(".sigmf")
+                    {
+                        let loc = self.target(&e.name);
+                        let loaded = paths.iter().any(|path| path == recording(&loc.path));
+                        ui.horizontal(|ui| {
+                            let width = (ui.available_width() - 33.).max(1.);
+                            let response = ui
+                                .allocate_ui(vec2(width, height), |ui| {
+                                    row(ui, icon, name, tag, Some(i) == index)
+                                })
+                                .inner;
+                            let (button, tip) = if loaded {
+                                (Icon::Loaded, "Select loaded recording")
+                            } else {
+                                (Icon::Add, "Add recording to view")
+                            };
+                            if tool(ui, button, tip).clicked() {
+                                action = Some(FolderAction::Add(loc));
+                            }
+                            response
+                        })
+                        .inner
+                    } else {
+                        row(ui, icon, name, tag, Some(i) == index)
+                    }
+                    .on_hover_text(&e.name);
                     if response.clicked() {
                         let loc = self.target(&e.name);
                         *request = Some(if e.directory {

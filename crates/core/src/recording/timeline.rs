@@ -97,11 +97,12 @@ fn common_sample(sources: &[Source]) -> bool {
     }
 }
 
-pub(super) fn align(sources: &mut [Source], rate: f64) -> Result<String> {
-    if sources.len() < 2 {
-        return Ok(String::new());
-    }
+pub(super) fn align(sources: &mut [Source], rate: f64, require_utc: bool) -> Result<String> {
     let epoch = common_epoch(sources)?;
+    ensure!(
+        !require_utc || epoch.is_some(),
+        "Cannot add an untimestamped recording to a UTC-aligned view"
+    );
     let starts = sources
         .iter()
         .map(|s| positions(s, epoch, rate))
@@ -131,6 +132,9 @@ pub(super) fn align(sources: &mut [Source], rate: f64) -> Result<String> {
         common_sample(sources),
         "No common time overlap across all collection members"
     );
+    if sources.len() == 1 {
+        return Ok(String::new());
+    }
     let mut status = if epoch.is_none() {
         "Aligned by first sample · missing UTC timestamps".to_string()
     } else if delay == 0 {

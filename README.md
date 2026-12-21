@@ -151,6 +151,24 @@ Pick a folder, S3 location or server library. Each SigMF pair occupies one row. 
 
 Use **Locations** to switch sources. For a fresh browser-local folder selection, choose **Browse folder…** again.
 
+## Compare recordings
+
+Select multiple individual recordings with **Open files…** to open a temporary set. Selecting both halves of a SigMF pair counts once. In a browser, include the datasets or supply missing companions with **Add files…**.
+
+In **Files**, click **+** to add an individual recording. A checkmark selects an already loaded recording. Clicking the filename or using **[** and **]** still replaces the view. To compare a saved collection with individual recordings, open the collection first. Use one source per view (desktop files, one browser selection, one S3 location or one server library).
+
+In **Analysis → Channels**, a header and vertical line group channels belonging to the same input. A checkbox hides or shows one channel. The **×** removes a recording or an entire collection from the view. The last input stays open. Edits leave the files unchanged.
+
+The sample rates must match. UTC-aligned recordings must share actual sample coverage, including gaps. Adding an untimestamped recording to a UTC-aligned view is rejected. When opening a mixed selection together, the first stored samples align and the status bar warns about missing timestamps. Failed changes leave the current view intact.
+
+## Inspect metadata
+
+Spectrograms show SigMF annotations as lightly tinted boxes. Hover over a corner label to read its comment. Click **Annotations** next to **Solo** and **All** to hide or show all overlays. This choice carries over as you browse. When labels would overlap, zoom in or open **Metadata** to see the complete list.
+
+Click **Metadata** or press **M** to inspect the active channel’s recording. Interleaved channels share one entry, labeled with their channel range. Select a saved collection to see its description and streams, or choose a member to see that recording’s fields. A temporary set lists the original documents, including any saved collection. Browsing metadata leaves the active channel and selection unchanged.
+
+**Overview** shows recording or collection fields and declared extensions. **Captures** and **Annotations** use the file’s original sample numbers. Expand nested values to inspect extension details. Press **Esc** to close.
+
 ## Adjust the workspace
 
 Drag the left edge of **Analysis** to change its width or the top edge of **Trace** to change its height. The viewer remembers the sizes while it stays open. Scroll inside Analysis to reach the remaining controls. Hover over a shortened channel name for the full name and datatype.
@@ -167,6 +185,7 @@ Drag the left edge of **Analysis** to change its width or the top edge of **Trac
 | Shortcut | Action |
 |---|---|
 | O, B | Open picker, toggle file browser |
+| M | Inspect SigMF metadata |
 | [ and ] | Previous or next recording while browsing |
 | F, Z, Backspace | Fit, focus selection, restore view |
 | 1–9, ↑ / ↓ | Select or cycle channels |
@@ -189,7 +208,7 @@ A bin-centered unit-magnitude complex sinusoid reads 0 dBFS. The default FFT use
 
 The two-sided PSD shows power per hertz in dBFS/Hz. Sigmund averages linear power before converting to decibels. The axis shows absolute frequency when all included captures share a known center frequency. Otherwise it shows offsets from each capture's center.
 
-The viewer opens SigMF recordings and collections. Standalone raw IQ files are unsupported. Metadata and annotation views, manual channel alignment and a persistent overview cache are currently unavailable in the viewer.
+The viewer opens SigMF recordings and collections. Standalone raw IQ files, manual channel alignment and a persistent overview cache are unsupported.
 
 ## Development
 

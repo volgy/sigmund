@@ -86,14 +86,14 @@ impl Library {
                 let mut session = self.roots.get(&loc)?.open(&loc.path)?;
                 let key = format!("{:?}/{:?}/{}", loc.library, loc.path, session.key);
                 Arc::get_mut(&mut session).unwrap().key = key;
-                let info = session.describe();
-                let mut sessions = self.sessions.lock().unwrap();
-                sessions.retain(|s| s.key != session.key);
-                if sessions.len() >= 8 {
-                    sessions.remove(0);
-                }
-                sessions.push(session);
-                Ok(Reply::Opened(info))
+                self.remember(session, false)
+            }
+            Request::OpenSet(set) => {
+                let root = self.roots.0.get(&set.library).context("Unknown library")?;
+                let mut session = root.open_set(&set.paths, set.require_utc)?;
+                let key = format!("{:?}/set/{}", set.library, session.key);
+                Arc::get_mut(&mut session).unwrap().key = key;
+                self.remember(session, true)
             }
             Request::Analyze { key, job } => {
                 let session = self
@@ -107,6 +107,21 @@ impl Library {
                 session.analyze(job)
             }
         }
+    }
+    fn remember(&self, session: Arc<Session>, set: bool) -> Result<Reply> {
+        let info = session.describe();
+        let reply = if set {
+            Reply::OpenedSet(info, session.group_sizes.clone())
+        } else {
+            Reply::Opened(info)
+        };
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.retain(|s| s.key != session.key);
+        if sessions.len() >= 8 {
+            sessions.remove(0);
+        }
+        sessions.push(session);
+        Ok(reply)
     }
 }
 
@@ -246,10 +261,35 @@ mod tests {
         assert_eq!((a.len, b.len), (8, 12));
         assert!(open("Lab", "../Field/day one/tone.sigmf-data").is_err());
         assert!(open("Unknown", path).is_err());
+        let set = |name: &str, second: &str| {
+            library.handle(Request::OpenSet(OpenSet {
+                library: name.into(),
+                paths: vec![path.into(), second.into()],
+                require_utc: false,
+            }))
+        };
+        let other = dir.path().join("Lab/other");
+        fs::create_dir(&other)?;
+        for ext in ["sigmf-meta", "sigmf-data"] {
+            let file = format!("tone.{ext}");
+            fs::copy(
+                dir.path().join("Lab/day one").join(&file),
+                other.join(&file),
+            )?;
+        }
+        let Reply::OpenedSet(info, sizes) = set("Lab", "other/tone.sigmf-meta")? else {
+            panic!()
+        };
+        assert_eq!(sizes, [1, 1]);
+        assert_eq!(info.channels.len(), 2);
+        assert!(set("Lab", "../Field/day one/tone.sigmf-data").is_err());
+        assert!(set("", path).is_err());
+        assert!(set("Unknown", path).is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(dir.path().join("Field"), dir.path().join("Lab/link"))?;
             assert!(open("Lab", "link/day one/tone.sigmf-meta").is_err());
+            assert!(set("Lab", "link/day one/tone.sigmf-meta").is_err());
         }
         Ok(())
     }
@@ -351,6 +391,8 @@ mod tests {
         let cfg = Settings::default();
         let time = (info.len / 2) as i64;
         for job in [
+            Job::Metadata(sigmund_core::analysis::MetadataTarget::Channel(0)),
+            Job::Annotations(1),
             Job::Image(Tile {
                 channel: 0,
                 start: time as u64,

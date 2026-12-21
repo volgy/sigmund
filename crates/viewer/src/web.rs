@@ -6,7 +6,7 @@ use web_sys::{HtmlInputElement, MessageEvent, Worker, WorkerOptions, WorkerType}
 
 thread_local! {
     static SESSION: RefCell<Option<Arc<Session>>> = const { RefCell::new(None) };
-    static FILES: RefCell<Vec<web_sys::File>> = const { RefCell::new(Vec::new()) };
+    static FILES: RefCell<std::collections::BTreeMap<String, web_sys::File>> = const { RefCell::new(std::collections::BTreeMap::new()) };
 }
 
 #[wasm_bindgen]
@@ -14,9 +14,19 @@ pub fn analyze(bytes: &[u8], files: js_sys::Array) -> Vec<u8> {
     let response = postcard::from_bytes(bytes)
         .map_err(|e| e.to_string())
         .and_then(|request| {
-            if matches!(request, Request::Open(_)) {
-                FILES
-                    .with(|f| *f.borrow_mut() = files.iter().map(|v| v.unchecked_into()).collect());
+            if matches!(request, Request::Open(_) | Request::OpenSet(_)) {
+                FILES.with(|f| {
+                    *f.borrow_mut() = files
+                        .iter()
+                        .map(|v| {
+                            let pair: js_sys::Array = v.unchecked_into();
+                            (
+                                pair.get(0).as_string().unwrap_or_default(),
+                                pair.get(1).unchecked_into(),
+                            )
+                        })
+                        .collect()
+                });
             }
             SESSION.with(|s| local(&mut s.borrow_mut(), request).map_err(|e| format!("{e:#}")))
         });
@@ -27,8 +37,7 @@ fn lookup(path: &Path) -> Option<Input> {
     FILES.with(|files| {
         files
             .borrow()
-            .iter()
-            .find(|f| Path::new(&f.name()) == path)
+            .get(path.to_str()?)
             .cloned()
             .map(Input::browser)
     })
@@ -40,8 +49,19 @@ pub(super) fn open(path: &str) -> anyhow::Result<Arc<Session>> {
     })
 }
 
+pub(super) fn open_set(set: &OpenSet) -> anyhow::Result<Arc<Session>> {
+    Session::resolve_set(&set.paths, set.require_utc, |p| {
+        lookup(p).ok_or_else(|| anyhow::anyhow!("Include {}", p.display()))
+    })
+}
+
 pub(super) fn missing(path: &str) -> Vec<String> {
-    sigmund_core::recording::missing_files(Path::new(path), lookup)
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let parent = Path::new(parent);
+    sigmund_core::recording::missing_files(Path::new(name), |p| lookup(&parent.join(p)))
+        .into_iter()
+        .map(|p| parent.join(p).display().to_string())
+        .collect()
 }
 
 fn input(id: &str) -> HtmlInputElement {
@@ -54,17 +74,19 @@ fn input(id: &str) -> HtmlInputElement {
         .unchecked_into()
 }
 
-// Only user-selected File handles live here. Workers receive handles for one
-// directory at a time, so duplicate basenames across folders stay separate.
+// Only user-selected File handles live here. Preserve directory names across
+// the worker boundary so recordings can have identical basenames.
 #[derive(Clone, Default)]
 pub struct LocalFiles {
     pub name: String,
+    // Supplying missing companions may copy the file map without changing the selection.
+    selection: std::rc::Rc<()>,
     dirs: std::rc::Rc<std::collections::BTreeMap<String, Vec<web_sys::File>>>,
 }
 
 impl LocalFiles {
     pub fn same_selection(&self, other: &Self) -> bool {
-        std::rc::Rc::ptr_eq(&self.dirs, &other.dirs)
+        std::rc::Rc::ptr_eq(&self.selection, &other.selection)
     }
 
     pub fn pick(folder: bool) {
@@ -87,6 +109,7 @@ impl LocalFiles {
             let folder = id == "folder";
             let adding = id == "companions";
             if !adding {
+                self.selection = Default::default();
                 self.dirs = Default::default();
                 self.name = "Selected files".into();
             }
@@ -159,8 +182,23 @@ impl LocalFiles {
         }
     }
 
-    pub fn use_folder(&self, path: &str) {
-        FILES.with(|f| *f.borrow_mut() = self.dirs.get(path).cloned().unwrap_or_default());
+    pub fn use_paths(&self, paths: &[String]) {
+        FILES.with(|f| {
+            let mut selected = f.borrow_mut();
+            selected.clear();
+            let folders = paths
+                .iter()
+                .map(|path| path.rsplit_once('/').map_or("", |(dir, _)| dir))
+                .collect::<std::collections::BTreeSet<_>>();
+            for dir in folders {
+                if let Some(files) = self.dirs.get(dir) {
+                    for file in files {
+                        let key = Path::new(dir).join(file.name()).display().to_string();
+                        selected.insert(key, file.clone());
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -214,10 +252,15 @@ impl Transport {
     }
 
     pub(super) fn send(&self, request: Request) -> Result<(), String> {
-        if let Request::Open(name) = &request
-            && !name.is_empty()
+        if matches!(&request, Request::Open(name) if !name.is_empty())
+            || matches!(&request, Request::OpenSet(set) if set.library.is_empty())
         {
-            let files = FILES.with(|files| files.borrow_mut().drain(..).collect::<js_sys::Array>());
+            let files = FILES.with(|files| {
+                std::mem::take(&mut *files.borrow_mut())
+                    .into_iter()
+                    .map(|(name, file)| js_sys::Array::of2(&name.into(), file.as_ref()))
+                    .collect::<js_sys::Array>()
+            });
             self.worker
                 .post_message(&files)
                 .map_err(|_| "Cannot send files")?;

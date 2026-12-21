@@ -105,26 +105,30 @@ impl Root {
     pub fn open(&self, path: &str) -> Result<Arc<Session>> {
         relative(path)?;
         ensure!(is_sigmf(Path::new(path)), "Choose a SigMF recording");
-        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-        Session::resolve(Path::new(name), |p| {
-            let file = p
-                .to_str()
-                .filter(|s| component(s))
-                .context("Invalid companion name")?;
-            let key = if parent.is_empty() {
-                file.to_owned()
-            } else {
-                format!("{parent}/{file}")
-            };
-            match self {
-                Self::Disk(root) => {
-                    let p = checked(root, &key)?;
-                    ensure!(p.is_file(), "Expected regular file");
-                    Input::disk(&p)
-                }
-                Self::Bucket(b) => b.open(&key),
+        Session::resolve(Path::new(path), |p| self.input(p))
+    }
+
+    pub fn open_set(&self, paths: &[String], require_utc: bool) -> Result<Arc<Session>> {
+        for path in paths {
+            relative(path)?;
+            ensure!(is_sigmf(Path::new(path)), "Choose a SigMF recording");
+        }
+        Session::resolve_set(paths, require_utc, |p| self.input(p))
+    }
+
+    fn input(&self, path: &Path) -> Result<Input> {
+        let key = path.to_str().context("Invalid recording path")?;
+        #[cfg(windows)]
+        let key = &key.replace('\\', "/");
+        relative(key)?;
+        match self {
+            Self::Disk(root) => {
+                let p = checked(root, key)?;
+                ensure!(p.is_file(), "Expected regular file");
+                Input::disk(&p)
             }
-        })
+            Self::Bucket(b) => b.open(key),
+        }
     }
 }
 

@@ -245,6 +245,20 @@ impl Scope {
                     p.vline(x(cap.start as f64), rect.y_range(), Stroke::new(1.5, GOLD));
                 }
             }
+            p.vline(
+                x(self.cursor.time),
+                rect.y_range(),
+                Stroke::new(1., Color32::from_white_alpha(170)),
+            );
+            if active {
+                p.hline(
+                    rect.x_range(),
+                    y(self.cursor.freq),
+                    Stroke::new(1., Color32::from_white_alpha(140)),
+                );
+            }
+            self.annotations
+                .paint(&response, &p, rect, view, &self.info, channel);
             if self.tuned
                 && let Some(band) = self.band()
             {
@@ -269,18 +283,6 @@ impl Scope {
                         GOLD,
                     );
                 }
-            }
-            p.vline(
-                x(self.cursor.time),
-                rect.y_range(),
-                Stroke::new(1., Color32::from_white_alpha(170)),
-            );
-            if active {
-                p.hline(
-                    rect.x_range(),
-                    y(self.cursor.freq),
-                    Stroke::new(1., Color32::from_white_alpha(140)),
-                );
             }
         }
         preview.or(missing)

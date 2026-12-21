@@ -74,6 +74,9 @@ pub(crate) enum Icon {
     Display,
     Cursor,
     Channels,
+    Add,
+    Loaded,
+    Info,
 }
 
 impl Icon {
@@ -87,6 +90,16 @@ impl Icon {
             ));
         };
         match self {
+            Self::Info => {
+                p.circle_stroke(r.center(), 6.5, stroke);
+                p.circle_filled(at(0., -3.), 1., color);
+                path(&[(0., -0.5), (0., 3.5)]);
+            }
+            Self::Add => {
+                path(&[(-5., 0.), (5., 0.)]);
+                path(&[(0., -5.), (0., 5.)]);
+            }
+            Self::Loaded => path(&[(-5., 0.), (-2., 3.), (5., -4.)]),
             Self::Files => {
                 p.rect_stroke(r.shrink2(vec2(0.5, 1.5)), 2., stroke, StrokeKind::Inside);
                 path(&[(-2., -5.), (-2., 5.)]);

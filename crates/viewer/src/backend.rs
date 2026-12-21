@@ -45,6 +45,13 @@ impl Transport {
                         session = Some(s);
                         Reply::Opened(info)
                     }),
+                    (Some(root), Request::OpenSet(set)) => {
+                        root.open_set(&set.paths, set.require_utc).map(|s| {
+                            let reply = Reply::OpenedSet(s.describe(), s.group_sizes.clone());
+                            session = Some(s);
+                            reply
+                        })
+                    }
                     (_, request) => local(&mut session, request),
                 });
                 if replies.send(result.map_err(|e| format!("{e:#}"))).is_err() {
@@ -99,6 +106,32 @@ fn local(session: &mut Option<Arc<Session>>, request: Request) -> anyhow::Result
             let info = s.describe();
             *session = Some(s);
             Ok(Reply::Opened(info))
+        }
+        Request::OpenSet(set) if set.library.is_empty() => {
+            #[cfg(not(target_arch = "wasm32"))]
+            let s = Session::resolve_set(
+                &set.paths,
+                set.require_utc,
+                sigmund_core::storage::Input::disk,
+            )?;
+            #[cfg(target_arch = "wasm32")]
+            let s = match web::open_set(&set) {
+                Ok(s) => s,
+                Err(e) => {
+                    let missing: Vec<_> = set
+                        .paths
+                        .iter()
+                        .flat_map(|path| web::missing(path))
+                        .collect();
+                    if !missing.is_empty() {
+                        return Ok(Reply::Missing(missing));
+                    }
+                    return Err(e);
+                }
+            };
+            let reply = Reply::OpenedSet(s.describe(), s.group_sizes.clone());
+            *session = Some(s);
+            Ok(reply)
         }
         Request::Analyze { job, .. } => session
             .as_ref()

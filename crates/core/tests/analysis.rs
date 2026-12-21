@@ -23,7 +23,8 @@ fn collections_match_interleaved_recordings() {
     let write = |name: &str, lanes: usize, bytes: &[u8]| {
         let meta=json!({"global":{"core:version":"1.2.6","core:datatype":"ci8","core:sample_rate":1e6,"core:num_channels":lanes,"core:offset":100},
         "captures":[{"core:sample_start":100,"core:frequency":42e6},{"core:sample_start":102,"core:global_index":104}],
-        "annotations":[{"core:sample_start":101,"core:label":"burst"}]}).to_string();
+        "annotations":[{"core:sample_start":101,"core:label":"burst","core:comment":"First capture"},
+        {"core:sample_start":101,"core:sample_count":2, "core:freq_lower_edge":41999000,"core:freq_upper_edge":42001000}]}).to_string();
         fs::write(file(&format!("{name}.sigmf-meta")), &meta).unwrap();
         fs::write(file(&format!("{name}.sigmf-data")), bytes).unwrap();
         format!("{:x}", Sha512::digest(meta))
@@ -38,6 +39,22 @@ fn collections_match_interleaved_recordings() {
     assert_eq!(a.len, 3);
     assert_eq!(b.channels.len(), 2);
     assert_eq!(b.len, 5); // Two missing samples indicated by the global index.
+    let Reply::Annotations(shared) = a.analyze(Job::Annotations(3)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(shared.len(), 1);
+    assert_eq!(shared[0].channels, 0..2);
+    assert_eq!(shared[0].items[0].frames, 1..2); // No count stops at the capture boundary.
+    assert_eq!(shared[0].items[0].comment, "First capture");
+    assert_eq!(shared[0].items[1].frames, 1..3);
+    assert_eq!(shared[0].items[1].label, "Annotation 2");
+    assert_eq!(shared[0].items[1].frequencies, Some((41999000., 42001000.)));
+    let Reply::Annotations(single) = b.analyze(Job::Annotations(2)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0].channels, 1..2);
+    assert!(b.analyze(Job::Annotations(4)).is_err());
     assert_eq!(
         b.source(1).read(4, 1, &[0], 1).unwrap()[0][0],
         C::new(-5., -6.) / 128.
@@ -593,4 +610,90 @@ fn a_later_timestamp_can_anchor_the_start_of_a_recording() {
     assert_eq!(s.len, 25);
     assert_eq!(s.source(1).captures[0].start, 5);
     assert_eq!(s.source(0).captures[1].start, 10);
+}
+
+#[test]
+fn temporary_sets_use_collection_checks_and_keep_inputs_together() {
+    use sigmund_core::storage::Input;
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, lanes: usize, rate: usize, utc: Option<&str>| {
+        let mut capture = json!({"core:sample_start":0});
+        if let Some(t) = utc {
+            capture["core:datetime"] = t.into();
+        }
+        let meta = json!({
+            "global":{"core:version":"1.2.6", "core:datatype":"ci8", "core:num_channels":lanes, "core:sample_rate":rate},
+            "captures":[capture], "annotations":[],
+            "lab:receiver":{"name":name, "gains":[12,18]}
+        }).to_string();
+        fs::write(dir.path().join(format!("{name}.sigmf-meta")), &meta).unwrap();
+        fs::write(
+            dir.path().join(format!("{name}.sigmf-data")),
+            vec![0; 20 * lanes],
+        )
+        .unwrap();
+        json!({"name":name,"hash":format!("{:x}",Sha512::digest(meta))})
+    };
+    let a = write("a", 2, 10, Some("2026-01-01T00:00:00Z"));
+    let b = write("b", 1, 10, Some("2026-01-01T00:00:00.500Z"));
+    write("late", 1, 10, Some("2026-01-01T00:00:01Z"));
+    write("other", 1, 20, None);
+    write("relative", 1, 10, None);
+    write("large", 64, 10, None);
+    fs::write(
+        dir.path().join("array.sigmf-collection"),
+        json!({
+            "collection":{"core:version":"1.2.6","core:streams":[a,b]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let open = |paths: &[&str], utc| {
+        Session::resolve_set(
+            &paths.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
+            utc,
+            |p| Input::disk(&dir.path().join(p)),
+        )
+    };
+    let ok = open(&["b.sigmf-data", "a.sigmf-meta"], true).unwrap();
+    let large = open(&["large.sigmf-meta"], false).unwrap();
+    assert!(large.analyze(Job::Annotations(1 << 63)).is_ok());
+    assert!(large.analyze(Job::Annotations(u64::MAX)).is_err());
+    assert_eq!(ok.group_sizes, [1, 2]);
+    assert_eq!(ok.len, 15);
+    assert_eq!(ok.source(0).captures[0].start, 5);
+    assert_eq!(ok.source(2).captures[0].start, 0);
+    assert!(open(&["a.sigmf-meta", "b.sigmf-meta", "late.sigmf-data"], true).is_err());
+    for path in [
+        "a.sigmf-data",
+        "other.sigmf-meta",
+        "large.sigmf-meta",
+        "array.sigmf-collection",
+    ] {
+        assert!(open(&["a.sigmf-meta", path], false).is_err());
+    }
+    assert!(open(&["a.sigmf-meta", "relative.sigmf-meta"], true).is_err());
+    let relative = open(&["relative.sigmf-meta", "b.sigmf-meta"], false).unwrap();
+    assert!(relative.warning.contains("missing UTC"));
+    let grouped = open(&["array.sigmf-collection", "relative.sigmf-meta"], false).unwrap();
+    assert_eq!(grouped.group_sizes, [3, 1]);
+    use MetadataTarget::{Channel, Collection};
+    for (target, file) in [
+        (Collection, "array.sigmf-collection"),
+        (Channel(0), "a.sigmf-meta"),
+        (Channel(1), "a.sigmf-meta"),
+        (Channel(2), "b.sigmf-meta"),
+        (Channel(3), "relative.sigmf-meta"),
+    ] {
+        let Reply::Metadata { document, lanes } = grouped.analyze(Job::Metadata(target)).unwrap()
+        else {
+            panic!("Expected metadata")
+        };
+        assert_eq!(lanes, [2, 1, 1]);
+        assert_eq!(document, fs::read_to_string(dir.path().join(file)).unwrap());
+    }
+    assert!(grouped.analyze(Job::Metadata(Channel(4))).is_err());
+    assert!(ok.analyze(Job::Metadata(Collection)).is_err());
+    assert!(open(&["array.sigmf-collection", "array.sigmf-collection"], false).is_err());
+    assert!(open(&[], false).is_err());
 }

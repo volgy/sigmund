@@ -208,6 +208,7 @@ pub struct Session {
     pub key: String,
     pub warning: String,
     pub collection: Option<String>,
+    pub group_sizes: Vec<usize>,
 }
 
 fn extensions(list: Option<&[ExtensionDeclaration]>) -> Result<()> {
@@ -272,6 +273,11 @@ pub fn missing_files(path: &Path, get: impl Fn(&Path) -> Option<Input>) -> Vec<S
     missing
 }
 
+enum OpenMode {
+    Original,
+    Temporary { require_utc: bool },
+}
+
 impl Session {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(p: &Path) -> Result<Arc<Self>> {
@@ -279,35 +285,78 @@ impl Session {
     }
 
     pub fn resolve(p: &Path, open: impl Fn(&Path) -> Result<Input>) -> Result<Arc<Self>> {
+        Self::resolve_inputs(&[p], OpenMode::Original, open)
+    }
+
+    pub fn resolve_set(
+        paths: &[String],
+        require_utc: bool,
+        open: impl Fn(&Path) -> Result<Input>,
+    ) -> Result<Arc<Self>> {
+        ensure!(
+            (1..=64).contains(&paths.len()),
+            "Choose between 1 and 64 inputs"
+        );
+        let paths: Vec<_> = paths.iter().map(Path::new).collect();
+        Self::resolve_inputs(&paths, OpenMode::Temporary { require_utc }, open)
+    }
+
+    fn resolve_inputs(
+        paths: &[&Path],
+        mode: OpenMode,
+        open: impl Fn(&Path) -> Result<Input>,
+    ) -> Result<Arc<Self>> {
         let mut sources = Vec::new();
         let mut digest = Sha256::new();
         digest.update(b"sigmund-overview-v1");
         let mut files = Vec::new();
         let mut collection = None;
-        match p.extension().and_then(|x| x.to_str()) {
-            Some("sigmf-collection") => {
-                let bytes = open(p)?.metadata_bytes()?;
-                let col = Collection::from_slice(&bytes)?.collection;
-                extensions(col.extensions.as_deref())?;
-                digest.update(&bytes);
-                collection = Some(String::from_utf8(bytes)?);
-                for r in col.streams {
-                    files.push((
-                        sibling(p.parent().unwrap(), r.get_name())?
-                            .with_added_extension("sigmf-meta"),
-                        Some(r.get_hash().to_owned()),
-                    ))
-                }
-                ensure!(!files.is_empty(), "Empty Collection");
-            }
-            Some("sigmf") => bail!("Extract the SigMF archive first"),
-            Some("sigmf-data" | "sigmf-meta") => files.push((p.with_extension("sigmf-meta"), None)),
-            _ => bail!("Choose SigMF metadata, data or a collection"),
+        let mut group_sizes = vec![0; paths.len()];
+        if matches!(mode, OpenMode::Temporary { .. }) {
+            digest.update(b"temporary");
         }
-        ensure!(files.len() <= 64, "Too many collection members");
+        for (group, &p) in paths.iter().enumerate() {
+            match p.extension().and_then(|x| x.to_str()) {
+                Some("sigmf-collection") => {
+                    ensure!(
+                        collection.is_none(),
+                        "Open only one SigMF collection at a time"
+                    );
+                    let bytes = open(p)?.metadata_bytes()?;
+                    let col = Collection::from_slice(&bytes)?.collection;
+                    extensions(col.extensions.as_deref())?;
+                    digest.update(&bytes);
+                    collection = Some(String::from_utf8(bytes)?);
+                    ensure!(!col.streams.is_empty(), "Empty Collection");
+                    for r in col.streams {
+                        files.push((
+                            group,
+                            sibling(p.parent().unwrap(), r.get_name())?
+                                .with_added_extension("sigmf-meta"),
+                            Some(r.get_hash().to_owned()),
+                        ))
+                    }
+                }
+                Some("sigmf") => bail!("Extract the SigMF archive first"),
+                Some("sigmf-data" | "sigmf-meta") => {
+                    files.push((group, p.with_extension("sigmf-meta"), None))
+                }
+                _ => bail!("Choose SigMF metadata, data or a collection"),
+            }
+            ensure!(files.len() <= 64, "Too many collection members");
+        }
         let mut rate = None;
         let mut channels = Vec::new();
-        for (path, hash) in files {
+        let mut seen = std::collections::HashMap::new();
+        for (group, path, hash) in files {
+            let p = paths[group];
+            if let Some(previous) = seen.insert(path.clone(), group) {
+                ensure!(
+                    previous == group,
+                    "{} is already in the view",
+                    path.display()
+                );
+            }
             let bytes = open(&path)?.metadata_bytes()?;
             if let Some(hash) = hash {
                 ensure!(
@@ -396,6 +445,7 @@ impl Session {
                     },
                 );
             }
+            group_sizes[group] += lanes;
             channels.extend((0..lanes).map(|lane| (sources.len(), lane)));
             sources.push(Source {
                 data: Data::File(file),
@@ -410,14 +460,29 @@ impl Session {
             });
         }
         let rate = rate.unwrap();
-        let warning = timeline::align(&mut sources, rate)?;
+        let warning = match mode {
+            OpenMode::Original if sources.len() == 1 => String::new(),
+            OpenMode::Original => timeline::align(&mut sources, rate, false)?,
+            OpenMode::Temporary { require_utc } => {
+                timeline::align(&mut sources, rate, require_utc)?
+            }
+        };
         let len = sources
             .iter()
             .map(|s| s.captures.last().unwrap().end)
             .max()
             .unwrap();
         Ok(Arc::new(Self {
-            name: p.file_name().unwrap_or_default().to_string_lossy().into(),
+            name: if paths.len() > 1 {
+                format!("{} recordings", sources.len())
+            } else {
+                paths[0]
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into()
+            },
+            group_sizes,
             sources,
             channels,
             rate,
@@ -506,6 +571,7 @@ impl Session {
             key: String::new(),
             warning: String::new(),
             collection: None,
+            group_sizes: vec![8],
         })
     }
 }

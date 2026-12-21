@@ -53,6 +53,31 @@ try {
     return opened && replies.some(r => r.worker === opened.worker && r.size > 32768);
   });
   assert.equal(posts, 0, 'browser local analysis must not send files or analysis requests');
+
+  await page.locator('#scope').focus();
+  const reopened = page.waitForResponse(r => r.url().endsWith('/api/v3/analysis'));
+  await page.keyboard.press('o');
+  assert.equal((await reopened).status(), 200);
+  const before = posts;
+  const pair = (name, stamp) => [
+    {name:name + '.sigmf-meta', mimeType:'application/json', buffer:Buffer.from(JSON.stringify({
+      global:{'core:version':'1.2.6','core:datatype':'ci8','core:sample_rate':1e6},
+      captures:[{'core:sample_start':0,'core:datetime':stamp}],
+      annotations:[{'core:sample_start':100,'core:sample_count':500,'core:label':name + ' burst'}]
+    }))},
+    {name:name + '.sigmf-data', mimeType:'application/octet-stream', buffer:Buffer.alloc(65536, 32)}
+  ];
+  await files.setInputFiles([...pair('east','2026-01-01T00:00:00Z'), ...pair('west','2026-01-01T00:00:00.01Z')]);
+  await page.waitForFunction(() => {
+    const opened = replies.find(r => r.text.includes('2 recordings'));
+    return opened && replies.some(r => r.worker === opened.worker && r.size > 32768);
+  });
+  await page.waitForFunction(() => replies.some(r => r.text.includes('east burst') && r.text.includes('west burst')));
+  assert(!await page.evaluate(() => replies.some(r => r.text.includes('core:datatype'))));
+  await page.keyboard.press('m');
+  await page.waitForFunction(() => replies.some(r => r.text.includes('core:datatype')));
+  await page.keyboard.press('Escape');
+  assert.equal(posts, before, 'local multi-open must stay in the browser');
 } finally {
   await browser.close();
 }

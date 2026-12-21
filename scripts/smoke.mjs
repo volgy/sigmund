@@ -18,7 +18,8 @@ const dir = mkdtempSync(join(tmpdir(), 'sigmund test '));
 const path = join(dir, 'tone.sigmf-meta');
 writeFileSync(path, JSON.stringify({
   global: {'core:version':'1.2.6', 'core:datatype':'ci8', 'core:sample_rate':1e6},
-  captures: [{'core:sample_start':0, 'core:frequency':42e6}], annotations: []
+  captures: [{'core:sample_start':0, 'core:frequency':42e6}],
+  annotations: [{'core:sample_start':1024,'core:label':'Tone','core:comment':'Test carrier'}]
 }));
 writeFileSync(join(dir, 'tone.sigmf-data'), Buffer.alloc(65536, Buffer.from([64,0,0,64,192,0,0,192])));
 

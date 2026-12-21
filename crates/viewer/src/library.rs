@@ -4,22 +4,28 @@ use crate::{
     viewer::{GOLD, ICE, MUTED, PANEL, PAPER, controls::Icon},
 };
 use eframe::egui::*;
-use sigmund_core::analysis::{Location, Page, Recording, Reply, Request};
+use sigmund_core::analysis::{Location, OpenSet, Page, Recording, Reply, Request};
 
+mod members;
 #[cfg(not(target_arch = "wasm32"))]
 mod saved;
 mod widgets;
-use widgets::{FolderAction, row, section};
+use members::Members;
+pub(crate) use members::{Change, Opened};
+pub(crate) use widgets::row;
+use widgets::{FolderAction, section};
 
 #[derive(Default)]
 pub struct Library {
     files: Browser,
     visible: bool,
     picker: Option<Browser>,
+    current: Option<Members>,
 }
 
 #[derive(Default)]
 struct Browser {
+    revision: Option<(Members, Change)>,
     opening: bool,
     pending: Option<Backend>,
     last: Option<Request>,
@@ -184,7 +190,7 @@ impl Library {
         if let Some(mut picker) = self.picker.take() {
             if self.files.working_folder {
                 // An outstanding sidebar open must not replace the new recording.
-                if self.files.opening {
+                if self.files.opening || self.files.revision.is_some() {
                     self.files.cancel();
                 }
                 #[cfg(target_arch = "wasm32")]
@@ -216,7 +222,7 @@ impl Library {
         }
     }
 
-    pub fn poll(&mut self, ctx: &Context) -> Option<(Recording, Backend)> {
+    pub fn poll(&mut self, ctx: &Context) -> Option<Opened> {
         // Only the foreground browser consumes file selections and replies.
         #[cfg(target_arch = "wasm32")]
         if self.visible || self.modal() {
@@ -226,10 +232,22 @@ impl Library {
                 self.show_in_files();
             }
         }
-        let result = self.picker.as_mut().unwrap_or(&mut self.files).poll(ctx);
-        if result.is_some() {
+        let browser = self.picker.as_mut().unwrap_or(&mut self.files);
+        let opening_in_files = browser.opening
+            && matches!(
+                browser.last,
+                Some(Request::OpenLibrary(_) | Request::OpenSet(_))
+            );
+        if let Some(opened) = browser.poll(ctx) {
+            self.current = browser.inputs(&opened.info, opened.sizes.clone());
+            browser.opened();
             self.accept(ctx);
-        } else if !self.visible
+            return Some(opened);
+        }
+        if opening_in_files && self.picker.is_none() && self.files.problem.is_some() {
+            self.visible = true;
+        }
+        if !self.visible
             && self.picker.is_none()
             && self.files.problem.is_some()
             && matches!(self.files.last, Some(Request::Open(_)))
@@ -237,13 +255,19 @@ impl Library {
             // A command-line recording can fail before either browser is visible.
             self.picker = Some(std::mem::take(&mut self.files));
         }
-        result
+        None
     }
 
-    pub fn sidebar(&mut self, ui: &mut Ui) {
+    pub fn sidebar(&mut self, ui: &mut Ui, blocked: bool) -> Option<usize> {
         if !self.visible {
-            return;
+            return None;
         }
+        let rows = self
+            .current
+            .as_ref()
+            .filter(|m| self.files.compatible(m))
+            .map(|m| self.files.rows(m));
+        let mut add = None;
         let max = (ui.available_width() - 440.).clamp(240., 540.);
         let panel = Panel::left("files")
             .default_size(300.)
@@ -260,14 +284,15 @@ impl Library {
                     });
                 });
                 ui.separator();
-                if self.modal() {
+                if blocked || self.modal() {
                     ui.disable();
                 }
-                self.files.contents(ui, false);
+                add = self.files.contents(ui, false, rows.as_deref());
             });
         let edge = panel.response.rect.right_center();
         ui.painter()
             .rect_filled(Rect::from_center_size(edge, vec2(3., 36.)), 2., MUTED);
+        add.and_then(|loc| self.add(ui.ctx(), loc))
     }
 
     pub fn dialog(&mut self, ctx: &Context) {
@@ -289,7 +314,7 @@ impl Library {
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.set_min_height(ui.available_height().min(350.));
-                    picker.contents(ui, true);
+                    picker.contents(ui, true, None);
                 });
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -325,7 +350,13 @@ impl Browser {
     fn start(&mut self, ctx: &Context, request: Request) {
         self.pending = None;
         self.problem = None;
-        self.opening = matches!(request, Request::Open(_) | Request::OpenLibrary(_));
+        if !matches!(request, Request::OpenSet(_)) {
+            self.revision = None;
+        }
+        self.opening = matches!(
+            request,
+            Request::Open(_) | Request::OpenLibrary(_) | Request::OpenSet(_)
+        );
         self.last = Some(request.clone());
         #[cfg(target_arch = "wasm32")]
         self.missing.clear();
@@ -347,19 +378,27 @@ impl Browser {
     }
 
     fn dispatch(&mut self, ctx: &Context, request: Request) -> Result<(), String> {
-        let loc = match &request {
-            Request::List(l, _) | Request::OpenLibrary(l) => Some(l),
+        let library = match &request {
+            Request::List(l, _) | Request::OpenLibrary(l) => Some(&l.library),
+            Request::OpenSet(set) => Some(&set.library),
             _ => None,
         };
-        let local = loc.is_some_and(|l| l.library.is_empty());
+        let local = library.is_some_and(|l| l.is_empty());
         let server = cfg!(target_arch = "wasm32") && !local && !matches!(request, Request::Open(_));
         #[cfg(not(target_arch = "wasm32"))]
-        let storage = match loc {
+        let storage = match library {
+            Some(_) if local && matches!(request, Request::OpenSet(_)) => None,
             Some(_) if local => Some(
                 sigmund_storage::Root::disk(self.local.as_ref().ok_or("Select a folder")?)
                     .map_err(|e| e.to_string())?,
             ),
-            Some(l) => Some(self.saved.root(&l.library).ok_or("Location unavailable")?),
+            Some(name) => Some(
+                self.revision
+                    .as_ref()
+                    .and_then(|(m, _)| m.storage.clone())
+                    .or_else(|| self.saved.root(name))
+                    .ok_or("Location unavailable")?,
+            ),
             None => None,
         };
         #[cfg(target_arch = "wasm32")]
@@ -376,18 +415,24 @@ impl Browser {
             #[cfg(not(target_arch = "wasm32"))]
             storage,
         )?;
-        if let Some(l) = loc
+        if let Some(name) = library
             && !local
         {
             let source = if server { "Server" } else { "S3" };
-            backend.label = format!("{source} · {}", l.library);
+            backend.label = format!("{source} · {name}");
         }
         #[cfg(target_arch = "wasm32")]
         let request = match request {
             Request::OpenLibrary(l) if local => {
-                let (parent, name) = l.path.rsplit_once('/').unwrap_or(("", &l.path));
-                self.local.use_folder(parent);
-                Request::Open(name.into())
+                self.local.use_paths(std::slice::from_ref(&l.path));
+                Request::Open(l.path)
+            }
+            Request::OpenSet(ref set) if local => {
+                self.revision
+                    .as_ref()
+                    .map_or(&self.local, |(m, _)| &m.local)
+                    .use_paths(&set.paths);
+                request
             }
             req => req,
         };
@@ -399,6 +444,22 @@ impl Browser {
     fn failed(&mut self, error: String) {
         self.problem = Some(error);
         self.opening = false;
+    }
+
+    fn failure_context(&self) -> (&'static str, Option<&str>) {
+        match (&self.last, &self.revision) {
+            (Some(Request::OpenSet(set)), Some((_, Change::Add))) => {
+                ("Add failed", set.paths.last().map(String::as_str))
+            }
+            (_, Some((old, Change::Remove(index)))) => (
+                "Remove failed",
+                old.set.paths.get(*index).map(String::as_str),
+            ),
+            (Some(Request::OpenLibrary(loc)), _) => ("Open failed", Some(&loc.path)),
+            (Some(Request::Open(path)), _) => ("Open failed", Some(path)),
+            (Some(Request::List(..) | Request::Libraries), _) => ("Browse failed", None),
+            _ => ("Open failed", None),
+        }
     }
 
     fn show_root(&mut self, ctx: &Context) {
@@ -423,6 +484,7 @@ impl Browser {
     }
 
     fn cancel(&mut self) {
+        self.revision = None;
         self.pending = None;
         self.opening = false;
         self.problem = None;
@@ -439,13 +501,7 @@ impl Browser {
             #[cfg(not(target_arch = "wasm32"))]
             Active::File(path) => Some(Location {
                 library: String::new(),
-                path: path
-                    .strip_prefix(self.local.as_ref()?)
-                    .ok()?
-                    .iter()
-                    .map(|p| p.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join("/"),
+                path: self.relative_file(path)?,
             }),
         }
     }
@@ -512,6 +568,7 @@ impl Browser {
             self.working_folder = true;
         }
         let retry = self.last.clone();
+        let revision = self.revision.take();
         self.cancel();
         if !adding {
             self.folder = None;
@@ -525,11 +582,26 @@ impl Browser {
         let page = self.local.list(&loc.path);
         self.listed(loc, page, false);
         if adding && let Some(req) = retry {
+            self.revision = revision;
+            if let Some((m, _)) = &mut self.revision {
+                m.local = self.local.clone();
+            }
             self.start(ctx, req);
         } else if !folder && let Some(f) = &self.folder {
             match f.page.entries.as_slice() {
                 [e] => self.start(ctx, Request::OpenLibrary(f.target(&e.name))),
                 [] => self.failed("Choose SigMF metadata, data or a collection.".into()),
+                entries
+                    if entries.iter().all(|e| {
+                        !e.directory
+                            && (e.name.ends_with(".sigmf-meta") || e.name.ends_with(".sigmf-data"))
+                    }) =>
+                {
+                    match members::selection(entries.iter().map(|e| e.name.clone())) {
+                        Ok(req) => self.start(ctx, req),
+                        Err(e) => self.failed(e),
+                    }
+                }
                 _ => {}
             }
         }
@@ -537,6 +609,36 @@ impl Browser {
 
     fn opened(&mut self) {
         self.active = match &self.last {
+            Some(Request::OpenSet(set)) => {
+                let path = set.paths[0].clone();
+                #[cfg(not(target_arch = "wasm32"))]
+                if set.library.is_empty() {
+                    let path = std::path::PathBuf::from(path);
+                    if self.revision.is_none() {
+                        self.local = path.parent().map(std::path::Path::to_owned);
+                        self.folder = None;
+                        self.parents.clear();
+                    }
+                    self.active = Some(Active::File(path));
+                    self.cancel();
+                    return;
+                }
+                #[cfg(target_arch = "wasm32")]
+                if set.library.is_empty()
+                    && self
+                        .revision
+                        .as_ref()
+                        .is_some_and(|(m, _)| !m.local.same_selection(&self.local))
+                {
+                    self.active = None;
+                    self.cancel();
+                    return;
+                }
+                Some(Active::Library(Location {
+                    library: set.library.clone(),
+                    path,
+                }))
+            }
             #[cfg(not(target_arch = "wasm32"))]
             Some(Request::OpenLibrary(l)) if l.library.is_empty() => self
                 .local
@@ -556,11 +658,26 @@ impl Browser {
         self.cancel();
     }
 
-    fn poll(&mut self, ctx: &Context) -> Option<(Recording, Backend)> {
+    fn poll(&mut self, ctx: &Context) -> Option<Opened> {
         let result = self.pending.as_mut()?.poll()?;
         let backend = self.pending.take()?;
         self.opening = false;
         ctx.request_repaint();
+        let (result, sizes) = match result {
+            Ok(Reply::OpenedSet(info, sizes))
+                if matches!(&self.last, Some(Request::OpenSet(set)) if sizes.len() == set.paths.len())
+                    && sizes.iter().all(|n| (1..=64).contains(n))
+                    && sizes.iter().sum::<usize>() == info.channels.len() =>
+            {
+                (Ok(Reply::Opened(info)), sizes)
+            }
+            Ok(Reply::Opened(info)) if !matches!(self.last, Some(Request::OpenSet(_))) => {
+                let n = info.channels.len();
+                (Ok(Reply::Opened(info)), vec![n])
+            }
+            Ok(Reply::Opened(_)) => (Err("Unexpected response".into()), vec![]),
+            other => (other, vec![]),
+        };
         match result {
             Ok(Reply::Opened(info))
                 if (1..=64).contains(&info.channels.len())
@@ -570,8 +687,25 @@ impl Browser {
                     && info.rate > 0.
                     && info.channels.iter().all(|c| c.valid_timeline(info.len)) =>
             {
-                self.opened();
-                return Some((info, backend));
+                if let Some((old, change)) = &self.revision {
+                    let mut expected = old.sizes.clone();
+                    match change {
+                        Change::Add => expected.push(*sizes.last().unwrap()),
+                        Change::Remove(i) => {
+                            expected.remove(*i);
+                        }
+                    }
+                    if expected != sizes || old.rate != info.rate {
+                        self.failed("Recording layout changed. Reopen the recordings.".into());
+                        return None;
+                    }
+                }
+                return Some(Opened {
+                    info,
+                    backend,
+                    sizes,
+                    change: self.revision.as_ref().map(|(_, change)| *change),
+                });
             }
             #[cfg(target_arch = "wasm32")]
             Ok(Reply::Libraries(names)) => self.names = Some(names),
@@ -588,20 +722,48 @@ impl Browser {
         None
     }
 
-    fn contents(&mut self, ui: &mut Ui, picker: bool) {
+    fn contents(
+        &mut self,
+        ui: &mut Ui,
+        picker: bool,
+        members: Option<&[String]>,
+    ) -> Option<Location> {
         ui.spacing_mut().button_padding = vec2(8., 5.);
         ui.spacing_mut().item_spacing = vec2(5., 5.);
         let mut request = None;
         if let Some(e) = &self.problem {
-            ui.colored_label(GOLD, e);
-            ui.horizontal(|ui| {
-                if self.last.is_some() && ui.button("Retry").clicked() {
-                    request = self.last.clone();
+            let (title, path) = self.failure_context();
+            let mut dismiss = false;
+            widgets::alert(ui, title, |ui| {
+                if let Some(path) = path
+                    && let Some(name) = std::path::Path::new(path).file_name()
+                {
+                    ui.add(
+                        Label::new(
+                            RichText::new(name.to_string_lossy())
+                                .monospace()
+                                .color(PAPER),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(path);
                 }
-                if ui.button("Dismiss").clicked() {
-                    self.cancel();
-                }
+                ScrollArea::vertical()
+                    .id_salt("error")
+                    .max_height(100.)
+                    .show(ui, |ui| {
+                        ui.add(Label::new(RichText::new(e).size(14.).color(Color32::WHITE)).wrap());
+                    });
+                ui.horizontal(|ui| {
+                    if self.last.is_some() && ui.button("Retry").clicked() {
+                        request = self.last.clone();
+                    }
+                    dismiss = ui.button("Dismiss").clicked();
+                });
             });
+            if dismiss {
+                self.cancel();
+            }
         }
         if self.pending.is_some() && !self.opening {
             ui.horizontal(|ui| {
@@ -617,19 +779,19 @@ impl Browser {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(180));
             if !self.missing.is_empty() {
-                section(ui, "MISSING FILES");
-                ScrollArea::vertical()
-                    .id_salt("missing")
-                    .max_height(100.)
-                    .show(ui, |ui| {
-                        for name in &self.missing {
-                            ui.monospace(name);
-                        }
-                    });
-                if ui.button("Add files…").clicked() {
-                    crate::backend::LocalFiles::add_companions();
-                }
-                ui.separator();
+                widgets::alert(ui, "Missing files", |ui| {
+                    ScrollArea::vertical()
+                        .id_salt("missing")
+                        .max_height(100.)
+                        .show(ui, |ui| {
+                            for name in &self.missing {
+                                ui.monospace(name);
+                            }
+                        });
+                    if ui.button("Add files…").clicked() {
+                        crate::backend::LocalFiles::add_companions();
+                    }
+                });
             }
         }
         let local_name = self.local_name();
@@ -644,12 +806,14 @@ impl Browser {
                 active.as_ref(),
                 &mut request,
                 picker && self.pending.is_none(),
+                members,
             ) {
+                Some(FolderAction::Add(loc)) => return Some(loc),
                 Some(FolderAction::Locations) => self.locations(ui.ctx()),
                 Some(FolderAction::ShowInFiles) => {
                     self.cancel();
                     self.working_folder = true;
-                    return;
+                    return None;
                 }
                 None => {}
             }
@@ -667,11 +831,13 @@ impl Browser {
             }
             self.start(ui.ctx(), req);
         }
+        None
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn invalidate(&mut self, name: &str) {
         if matches!(&self.last, Some(Request::List(l, _) | Request::OpenLibrary(l)) if l.library == name)
+            || matches!(&self.last, Some(Request::OpenSet(set)) if set.library == name)
         {
             self.cancel();
         }
@@ -691,11 +857,7 @@ impl Browser {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 section(ui, "THIS COMPUTER");
-                let file_label = if cfg!(target_arch = "wasm32") {
-                    "Open files…"
-                } else {
-                    "Open file…"
-                };
+                let file_label = "Open files…";
                 let folder_label = if picker {
                     "Open folder in Files…"
                 } else {
@@ -718,9 +880,14 @@ impl Browser {
                                 "SigMF",
                                 &["sigmf-meta", "sigmf-data", "sigmf-collection", "sigmf"],
                             )
-                            .pick_file()
+                            .pick_files()
                     {
-                        *request = Some(Request::Open(p.to_string_lossy().into()));
+                        match members::selection(
+                            p.iter().map(|path| path.to_string_lossy().into_owned()),
+                        ) {
+                            Ok(req) => *request = Some(req),
+                            Err(e) => self.failed(e),
+                        }
                     }
                     if folder && let Some(p) = rfd::FileDialog::new().pick_folder() {
                         self.working_folder = true;

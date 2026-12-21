@@ -1,10 +1,16 @@
 pub(crate) mod controls;
 use controls::{Icon, action};
+mod annotations;
 mod inspector;
+mod metadata;
 mod plots;
 mod psd;
 
-use crate::{backend::Backend, library::Library, render::Spectrogram};
+use crate::{
+    backend::Backend,
+    library::{Change, Library},
+    render::Spectrogram,
+};
 use eframe::egui::*;
 use sigmund_core::{analysis::*, dsp::*};
 
@@ -82,6 +88,10 @@ enum Drag {
 }
 
 struct Scope {
+    annotations: annotations::Overlays,
+    metadata: Option<metadata::Dialog>,
+    groups: Vec<(String, usize)>,
+    remove: Option<usize>,
     info: Recording,
     backend: Backend,
     view: View,
@@ -204,17 +214,25 @@ fn brand(ui: &mut Ui) -> bool {
 impl eframe::App for Viewer {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if let Some((info, backend)) = self.library.poll(&ctx) {
+        if let Some(opened) = self.library.poll(&ctx) {
             self.gpu.clear();
-            let mut next = Scope::new(info, backend);
+            let mut next = Scope::new(opened.info, opened.backend);
+            if !next.info.key.is_empty() {
+                next.groups = self.library.groups().collect();
+            }
             if let Some(old) = &self.scope {
                 next.panel = old.panel;
                 next.drawer = old.drawer;
+                next.annotations.enabled = old.annotations.enabled;
+                if let Some(change) = opened.change {
+                    next.restore(old, change);
+                }
             }
             self.scope = Some(next);
         }
         let typing = ctx.egui_wants_keyboard_input();
-        if self.about.is_none() && !typing && !self.library.editing_location() {
+        let inspecting = self.scope.as_ref().is_some_and(|s| s.metadata.is_some());
+        if !inspecting && self.about.is_none() && !typing && !self.library.editing_location() {
             if ctx.input(|i| i.key_pressed(Key::O)) {
                 self.library.show(&ctx);
             }
@@ -256,9 +274,21 @@ impl eframe::App for Viewer {
                         {
                             self.library.toggle(&ctx);
                         }
-                        if let Some(s) = &self.scope {
+                        if let Some(s) = &mut self.scope {
                             if self.library.opening() {
                                 ui.spinner();
+                            }
+                            if !s.info.key.is_empty()
+                                && !self.library.modal()
+                                && self.about.is_none()
+                                && (action(ui, Icon::Info, "Metadata", inspecting)
+                                    .on_hover_text("Inspect the active recording (M)")
+                                    .clicked()
+                                    || (!typing
+                                        && !inspecting
+                                        && ctx.input(|i| i.key_pressed(Key::M))))
+                            {
+                                s.metadata = Some(metadata::Dialog::new(s.active));
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 ui.add(
@@ -270,9 +300,14 @@ impl eframe::App for Viewer {
                     });
                 });
             });
-        self.library.sidebar(ui);
+        if let Some(index) = self.library.sidebar(ui, inspecting)
+            && let Some(s) = &mut self.scope
+        {
+            s.select(index);
+        }
         if let Some(s) = &mut self.scope {
             if !self.library.modal()
+                && s.metadata.is_none()
                 && self.about.is_none()
                 && !typing
                 && !ctx.egui_wants_keyboard_input()
@@ -281,6 +316,17 @@ impl eframe::App for Viewer {
             }
             s.update(&mut self.gpu);
             s.draw(ui, &mut self.gpu);
+            if let Some(dialog) = &mut s.metadata
+                && dialog.show(&ctx, &s.info, &s.groups)
+            {
+                if dialog.pending() {
+                    s.backend.cancel();
+                }
+                s.metadata = None;
+            }
+            if let Some(index) = s.remove.take() {
+                self.library.remove(&ctx, index);
+            }
         } else {
             CentralPanel::default()
                 .frame(Frame::new().fill(DARK))
@@ -308,6 +354,10 @@ impl Scope {
         let view = View::fit(info.len);
         let visible = (0..info.channels.len().min(4)).collect();
         Self {
+            annotations: annotations::Overlays::default(),
+            metadata: None,
+            groups: vec![(String::new(), info.channels.len())],
+            remove: None,
             info,
             backend,
             view,
@@ -337,8 +387,100 @@ impl Scope {
         }
     }
 
+    // The replacement owns a fresh backend. Only migrate view state, never
+    // cached results, pending jobs or consent for a particular S3 transfer.
+    fn restore(&mut self, old: &Self, change: Change) {
+        let removed = match change {
+            Change::Add => 0..0,
+            Change::Remove(group) => {
+                let start: usize = old.groups[..group].iter().map(|(_, size)| size).sum();
+                start..start + old.groups[group].1
+            }
+        };
+        let remap = |ch: usize| {
+            if ch < removed.start {
+                Some(ch)
+            } else if ch >= removed.end {
+                Some(ch - removed.len())
+            } else {
+                None
+            }
+        };
+        self.visible = old.visible.iter().copied().filter_map(remap).collect();
+        self.active = remap(old.active)
+            .or_else(|| self.visible.first().copied())
+            .unwrap_or_else(|| removed.start.min(self.info.channels.len() - 1));
+        if self.visible.is_empty() {
+            self.visible.push(self.active);
+        }
+        if change == Change::Add {
+            let first = old.info.channels.len();
+            if self.visible.len() == 8 {
+                let i = self.visible.iter().position(|&i| i != self.active).unwrap();
+                self.visible.remove(i);
+            }
+            self.visible
+                .extend((first..self.info.channels.len()).take(8 - self.visible.len()));
+        }
+        self.cfg = old.cfg;
+        self.floor = old.floor;
+        self.ceiling = old.ceiling;
+        self.mode = old.mode;
+        // Anchor the cursor and viewport to a surviving recording. Time zero
+        // can move in either direction when the earliest input changes.
+        let anchor = if remap(old.active).is_some() {
+            old.active
+        } else {
+            (0..old.info.channels.len())
+                .find(|&i| remap(i) == Some(self.active))
+                .unwrap()
+        };
+        let before = &old.info.channels[anchor];
+        let after = &self.info.channels[self.active];
+        // Entering a set may also reveal gaps within a standalone recording.
+        let translate_time = |t: f64| {
+            let i = before
+                .captures
+                .partition_point(|c| c.start <= t as u64)
+                .saturating_sub(1);
+            let new_start = after.captures.get(i).unwrap_or(&after.captures[0]).start;
+            t + (new_start as i64 - before.captures[i].start as i64) as f64
+        };
+        let len = self.info.len;
+        let translate = |mut v: View| {
+            if v.span >= old.info.len as f64 {
+                v.span = len as f64;
+            } else {
+                v.start = translate_time(v.start + v.span / 2.) - v.span / 2.;
+            }
+            v.clamp(len, old.cfg.n);
+            v
+        };
+        self.previous = old.previous.iter().copied().map(translate).collect();
+        self.view = translate(old.view);
+        self.last_view = self.view;
+        self.cursor = old.cursor;
+        self.cursor.time = translate_time(old.cursor.time).clamp(0., (len - 1) as f64);
+        self.selection = old.selection.and_then(|marks| {
+            let shifted = marks.map(|mut mark| {
+                mark.time = translate_time(mark.time).clamp(0., len as f64);
+                mark
+            });
+            (shifted[0].time != shifted[1].time).then_some(shifted)
+        });
+        self.tuned = old.tuned && self.selection.is_some();
+    }
+
     fn update(&mut self, gpu: &mut Spectrogram) {
-        if let Some(result) = self.backend.poll() {
+        let result = self.backend.poll();
+        if self.annotations.pending() && !self.backend.busy {
+            self.annotations.receive(result);
+        } else if let Some(dialog) = &mut self.metadata
+            && dialog.pending()
+            && !self.backend.busy
+        {
+            dialog.receive(result, &self.info, &self.groups);
+        } else if let Some(result) = result {
             match result {
                 Ok(Reply::Image(tile, data)) if data.len() == WIDTH * HEIGHT => {
                     gpu.insert(tile, &data)
@@ -367,6 +509,11 @@ impl Scope {
                 Err(e) => self.issue = Some(e),
                 _ => self.issue = Some("Invalid analysis response".into()),
             }
+        }
+        if !self.backend.busy
+            && let Some(dialog) = &mut self.metadata
+        {
+            dialog.request(&mut self.backend, &self.info.key);
         }
     }
 
@@ -636,6 +783,9 @@ impl Scope {
                     {
                         self.all();
                     }
+                    if !self.info.key.is_empty() {
+                        self.annotations.button(ui);
+                    }
                     if self.step(ui.max_rect().width() - 76.)
                         > 8 * (self.cfg.n / self.cfg.overlap) as u64
                     {
@@ -672,6 +822,11 @@ impl Scope {
                         && (missing.is_none() || self.trace.is_none())
                     {
                         self.request(Job::Trace(probe));
+                    } else if !self.info.key.is_empty()
+                        && let Some(mask) = self.annotations.missing(&self.visible)
+                    {
+                        self.annotations
+                            .request(&mut self.backend, &self.info.key, mask);
                     } else if let Some(tile) = missing {
                         self.request(Job::Image(tile));
                     } else if let Some(request) = psd {
@@ -703,4 +858,65 @@ fn axis_units(value: f64, unit: &str, tick_step: f64) -> String {
         "{} {prefix}{unit}",
         s.trim_end_matches('0').trim_end_matches('.')
     )
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    #[test]
+    fn edits_preserve_measurements_and_reindex_visible_channels() {
+        let data = sigmund_core::recording::Session::demo().describe();
+        let scope = |groups: Vec<usize>, delay: u64| {
+            let mut info = data.clone();
+            info.channels.truncate(groups.iter().sum());
+            info.len += delay;
+            if delay != 0 {
+                for ch in &mut info.channels[..2] {
+                    ch.captures[0].start += delay;
+                    ch.captures[0].end += delay;
+                }
+            }
+            let mut s = Scope::new(
+                info,
+                Backend::new(&Context::default(), false, None).unwrap(),
+            );
+            s.groups = groups.into_iter().map(|n| (String::new(), n)).collect();
+            s
+        };
+        let mut old = scope(vec![2], 0);
+        old.active = 1;
+        old.visible = vec![1];
+        old.previous.push(old.view);
+        old.view.span = 500.;
+        old.view.start = 250.;
+        old.cursor.time = 400.;
+        old.selection = Some([
+            Mark {
+                time: 300.,
+                freq: 0.1,
+            },
+            Mark {
+                time: 600.,
+                freq: 0.2,
+            },
+        ]);
+        old.tuned = true;
+        old.cfg.n = 512;
+        let mut added = scope(vec![2, 1], 100);
+        added.restore(&old, Change::Add);
+        assert_eq!((added.active, added.visible.as_slice()), (1, &[1, 2][..]));
+        assert_eq!((added.view.start, added.cursor.time), (350., 500.));
+        assert_eq!(added.previous[0].span, added.info.len as f64);
+        assert_eq!(sample_interval(added.selection.unwrap()), (400, 700));
+        assert!(added.tuned && added.cfg.n == 512);
+        let mut removed = scope(vec![2], 0);
+        removed.restore(&added, Change::Remove(1));
+        assert_eq!(removed.visible, [1]);
+        assert_eq!((removed.view.start, removed.cursor.time), (250., 400.));
+        let mut remaining = scope(vec![1], 0);
+        remaining.restore(&added, Change::Remove(0));
+        assert_eq!(remaining.active, 0);
+        assert_eq!(remaining.visible, [0]);
+        assert_eq!(remaining.cursor.time, 500.);
+    }
 }

@@ -1,7 +1,7 @@
 //! The same requests run in-process, on a browser worker, or on a Sigmund server.
 use crate::{
     dsp::*,
-    recording::{Segment, Session},
+    recording::{Segment, Session, Source},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,13 @@ pub struct Channel {
 }
 
 impl Channel {
+    /// A recording basename cannot contain the slash used for a lane suffix.
+    pub fn recording_stem(&self) -> &str {
+        self.name
+            .split_once(" / ")
+            .map_or(&self.name, |(stem, _)| stem)
+    }
+
     pub fn valid_timeline(&self, duration: u64) -> bool {
         let mut previous = 0;
         let mut stored = 0;
@@ -103,6 +110,14 @@ pub struct Page {
     pub next: Option<String>,
 }
 
+/// An ordered set of inputs from one library. Empty library means local files.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OpenSet {
+    pub library: String,
+    pub paths: Vec<String>,
+    pub require_utc: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
     Libraries,
@@ -111,6 +126,7 @@ pub enum Request {
     Open(String),
     Analyze { key: String, job: Job },
     BuildInfo,
+    OpenSet(OpenSet),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -118,6 +134,32 @@ pub enum Job {
     Image(Tile),
     Trace(Probe),
     Psd(PsdRequest),
+    Metadata(MetadataTarget),
+    /// Bit mask of up to eight visible channels with uncached annotations.
+    Annotations(u64),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TrackAnnotations {
+    /// Interleaved channels share one annotation list.
+    pub channels: std::ops::Range<usize>,
+    pub items: Vec<Annotation>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Annotation {
+    /// Half-open stored frame range, excluding core:offset and timeline gaps.
+    pub frames: std::ops::Range<u64>,
+    pub frequencies: Option<(f64, f64)>,
+    pub label: String,
+    pub comment: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MetadataTarget {
+    Collection,
+    /// Any channel in the recording, including interleaved lanes.
+    Channel(usize),
 }
 
 /// Half-open sample interval for the next batch of Welch windows.
@@ -152,6 +194,14 @@ pub enum Reply {
     },
     Psd(PsdBatch),
     BuildInfo(String),
+    /// Number of logical channels contributed by each input, in order.
+    OpenedSet(Recording, Vec<usize>),
+    /// One original document plus channel counts in recording order.
+    Metadata {
+        document: String,
+        lanes: Vec<usize>,
+    },
+    Annotations(Vec<TrackAnnotations>),
 }
 
 pub type Response = Result<Reply, String>;
@@ -175,6 +225,61 @@ fn validate_band(band: Option<Band>) -> Result<()> {
         );
     }
     Ok(())
+}
+
+impl Source {
+    fn annotations(&self) -> Vec<Annotation> {
+        let Some(meta) = &self.meta else {
+            return vec![];
+        };
+        meta.annotations()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| {
+                let start = a.sample_start.saturating_sub(self.offset);
+                let end = match a.sample_count {
+                    Some(n) => a
+                        .sample_start
+                        .saturating_add(n.max(1))
+                        .saturating_sub(self.offset)
+                        .min(self.len),
+                    None => {
+                        // An implicit duration ends with the capture containing this sample.
+                        let index = self.captures.partition_point(|c| c.stored <= start);
+                        self.captures.get(index).map_or(self.len, |c| c.stored)
+                    }
+                };
+                if start >= end {
+                    return None;
+                }
+                let frequencies = match (a.freq_lower_edge, a.freq_upper_edge) {
+                    (Some(lo), Some(hi)) if lo <= hi => Some((lo, hi)),
+                    (None, None) => None,
+                    _ => return None,
+                };
+                let label = a
+                    .label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| format!("Annotation {}", i + 1), str::to_owned);
+                let comment = a
+                    .comment
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| a.extra_fields().get("core:description")?.as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                Some(Annotation {
+                    frames: start..end,
+                    frequencies,
+                    label,
+                    comment,
+                })
+            })
+            .collect()
+    }
 }
 
 impl Session {
@@ -211,6 +316,46 @@ impl Session {
 
     pub fn analyze(&self, job: Job) -> Result<Reply> {
         match job {
+            Job::Annotations(mask) => {
+                ensure!(
+                    (1..=8).contains(&mask.count_ones())
+                        && (self.channels.len() == 64 || mask >> self.channels.len() == 0),
+                    "Invalid annotation channels"
+                );
+                let mut first = 0;
+                let mut tracks = vec![];
+                for source in &self.sources {
+                    let channels = first..first + source.lanes;
+                    first = channels.end;
+                    if channels.clone().any(|ch| mask & (1 << ch) != 0) {
+                        tracks.push(TrackAnnotations {
+                            channels,
+                            items: source.annotations(),
+                        });
+                    }
+                }
+                Ok(Reply::Annotations(tracks))
+            }
+            Job::Metadata(target) => {
+                let document = match target {
+                    MetadataTarget::Collection => self.collection.as_deref(),
+                    MetadataTarget::Channel(ch) => {
+                        let &(source, _) = self.channels.get(ch).context("Unknown channel")?;
+                        self.sources[source]
+                            .meta
+                            .as_ref()
+                            .and_then(|meta| meta.original_bytes())
+                            .map(std::str::from_utf8)
+                            .transpose()?
+                    }
+                };
+                Ok(Reply::Metadata {
+                    document: document
+                        .context("No SigMF metadata for this selection")?
+                        .to_owned(),
+                    lanes: self.sources.iter().map(|s| s.lanes).collect(),
+                })
+            }
             Job::Psd(request) => Ok(Reply::Psd(self.psd(request)?)),
             Job::Image(tile) => Ok(Reply::Image(tile, self.image(tile)?)),
             Job::Trace(p) => {

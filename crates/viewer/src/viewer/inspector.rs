@@ -159,29 +159,111 @@ impl Scope {
             ));
         }
         heading(ui, Icon::Channels, "CHANNELS");
-        for index in 0..self.info.channels.len() {
-            ui.horizontal(|ui| {
-                let mut checked = self.visible.contains(&index);
-                if ui.checkbox(&mut checked, "").changed() {
-                    if checked {
-                        self.select(index);
-                    } else if self.visible.len() > 1 {
-                        self.visible.retain(|&ch| ch != index);
-                        if self.active == index {
-                            self.active = self.visible[0];
+        let mut first = 0;
+        for group in 0..self.groups.len() {
+            let (path, count) = &self.groups[group];
+            let count = *count;
+            let collection = path.ends_with(".sigmf-collection");
+            let removable = self.groups.len() > 1;
+            if count > 1 && !path.is_empty() {
+                let name = std::path::Path::new(path)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                ui.add_space(2.);
+                ui.horizontal(|ui| {
+                    let kind = if collection { "SET · " } else { "" };
+                    ui.label(
+                        RichText::new(format!("{kind}{count} CH"))
+                            .monospace()
+                            .size(10.5)
+                            .color(MUTED),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if removable
+                            && ui
+                                .small_button("×")
+                                .on_hover_text(format!(
+                                    "Remove {name} and all {count} channels from the view"
+                                ))
+                                .clicked()
+                        {
+                            self.remove = Some(group);
                         }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                Label::new(RichText::new(name.as_ref()).strong().color(PAPER))
+                                    .truncate(),
+                            )
+                            .on_hover_text(path);
+                        });
+                    });
+                });
+                let body = Frame::new()
+                    .inner_margin(Margin::symmetric(12, 0))
+                    .show(ui, |ui| {
+                        for index in first..first + count {
+                            self.channel_row(ui, index, None, !collection);
+                        }
+                    });
+                let rect = body.response.rect;
+                ui.painter().vline(
+                    rect.left() + 4.,
+                    rect.y_range(),
+                    Stroke::new(1.5, Color32::from_rgb(42, 94, 108)),
+                );
+            } else {
+                for index in first..first + count {
+                    self.channel_row(ui, index, removable.then_some(group), false);
+                }
+            }
+            first += count;
+        }
+    }
+
+    fn channel_row(&mut self, ui: &mut Ui, index: usize, remove: Option<usize>, numbered: bool) {
+        ui.horizontal(|ui| {
+            let mut checked = self.visible.contains(&index);
+            if ui.checkbox(&mut checked, "").changed() {
+                if checked {
+                    self.select(index);
+                } else if self.visible.len() > 1 {
+                    self.visible.retain(|&ch| ch != index);
+                    if self.active == index {
+                        self.active = self.visible[0];
                     }
                 }
-                let ch = &self.info.channels[index];
-                if ui
-                    .add(Button::selectable(index == self.active, &ch.name).truncate())
+            }
+            let ch = &self.info.channels[index];
+            let label = if numbered {
+                format!("CH {:02}", index + 1)
+            } else {
+                ch.name.clone()
+            };
+            let name = |ui: &mut Ui| {
+                ui.add(Button::selectable(index == self.active, label).truncate())
                     .on_hover_text(format!("{}\n{}", ch.name, ch.datatype))
-                    .clicked()
-                {
-                    self.select(index);
-                }
-            });
-        }
+            };
+            let selected = if let Some(group) = remove {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("Remove recording from view")
+                        .clicked()
+                    {
+                        self.remove = Some(group);
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), name)
+                        .inner
+                })
+                .inner
+            } else {
+                name(ui)
+            };
+            if selected.clicked() {
+                self.select(index);
+            }
+        });
     }
 }
 
