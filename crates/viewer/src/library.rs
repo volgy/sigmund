@@ -632,7 +632,7 @@ impl Browser {
                         }
                     });
                 if ui.button("Add files…").clicked() {
-                    self.local.pick(false, true);
+                    crate::backend::LocalFiles::add_companions();
                 }
                 ui.separator();
             }
@@ -712,7 +712,7 @@ impl Browser {
                 {
                     ui.weak("Files stay on this computer.");
                     if file || folder {
-                        self.local.pick(folder, false);
+                        crate::backend::LocalFiles::pick(folder);
                     }
                 }
                 #[cfg(not(target_arch = "wasm32"))]

@@ -60,7 +60,6 @@ fn input(id: &str) -> HtmlInputElement {
 pub struct LocalFiles {
     pub name: String,
     dirs: std::rc::Rc<std::collections::BTreeMap<String, Vec<web_sys::File>>>,
-    adding: bool,
 }
 
 impl LocalFiles {
@@ -68,21 +67,25 @@ impl LocalFiles {
         std::rc::Rc::ptr_eq(&self.dirs, &other.dirs)
     }
 
-    pub fn pick(&mut self, folder: bool, adding: bool) {
-        self.adding = adding;
+    pub fn pick(folder: bool) {
         input(if folder { "folder" } else { "files" }).click();
     }
 
+    pub fn add_companions() {
+        input("companions").click();
+    }
+
     pub fn selected(&mut self, current: &str) -> Option<(bool, bool)> {
-        for id in ["files", "folder"] {
+        // The input that delivered the selection identifies the operation, even
+        // if a previous file chooser was cancelled.
+        for id in ["files", "folder", "companions"] {
             let picker = input(id);
             let files = picker.files()?;
             if files.length() == 0 {
                 continue;
             }
             let folder = id == "folder";
-            let adding = self.adding && !folder;
-            self.adding = false;
+            let adding = id == "companions";
             if !adding {
                 self.dirs = Default::default();
                 self.name = "Selected files".into();

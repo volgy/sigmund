@@ -6,7 +6,7 @@ const browser = await chromium.launch({
   args: ['--enable-unsafe-webgpu', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']
 });
 try {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const page = await browser.newPage();
   page.on('pageerror', console.error);
   page.on('console', msg => console.log(msg.text()));
   // Observe the real worker responses, including the incremental file picker.
@@ -40,16 +40,8 @@ try {
   await files.setInputFiles({ name: 'local.sigmf-data', mimeType: 'application/octet-stream',
     buffer: Buffer.alloc(65536, Buffer.from([64,0,0,64,192,0,0,192])) });
   await page.waitForFunction(() => replies.some(r => r.text.includes('local.sigmf-meta')));
-  // The canvas button switches the picker from replacing files to adding companions.
-  // Give egui a frame to render the missing-file prompt before clicking “Add files…”.
-  await page.evaluate(() => new Promise(resolve => {
-    requestAnimationFrame(() => requestAnimationFrame(resolve));
-  }));
-  const [chooser] = await Promise.all([
-    page.waitForEvent('filechooser'),
-    page.mouse.click(426, 283)
-  ]);
-  await chooser.setFiles({ name: 'local.sigmf-meta', mimeType: 'application/json',
+  // Use the same file input as “Add files…” to supplement the first selection.
+  await page.locator('#companions').setInputFiles({ name: 'local.sigmf-meta', mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify({
       global: {'core:version':'1.2.6', 'core:datatype':'ci8', 'core:sample_rate':1e6},
       captures: [{'core:sample_start':0}], annotations: []
