@@ -37,12 +37,17 @@ fn collections_match_interleaved_recordings() {
     let b = Session::open(&col).unwrap();
     assert_eq!(a.len, 3);
     assert_eq!(b.channels.len(), 2);
+    assert_eq!(b.len, 5); // Two missing samples indicated by the global index.
+    assert_eq!(
+        b.source(1).read(4, 1, &[0], 1).unwrap()[0][0],
+        C::new(-5., -6.) / 128.
+    );
     let full = a.source(0).read(0, 3, &[0, 1], 0).unwrap();
     for (i, x) in full.iter().enumerate() {
         assert_eq!(*x, b.source(i).read(0, 3, &[0], 0).unwrap()[0]);
         assert_eq!(x[2], C::default());
-        assert_eq!(b.source(i).segment(2).1.index, 104);
-        assert_eq!(b.source(i).segment(2).1.freq, None);
+        assert_eq!(b.source(i).captures[1].index, Some(104));
+        assert_eq!(b.source(i).captures[1].freq, None);
     }
     assert_eq!(full[1][0], C::new(-1., -2.) / 128.);
     assert_eq!(
@@ -421,4 +426,171 @@ fn browser_companions_and_sigmf_only() {
         missing_files(std::path::Path::new("tone.sigmf-meta"), get),
         ["tone.iq"]
     );
+}
+
+fn array(
+    members: &[(usize, u64, f64, serde_json::Value)],
+) -> anyhow::Result<std::sync::Arc<Session>> {
+    let dir = tempfile::tempdir()?;
+    let mut streams = vec![];
+    for (i, (len, offset, rate, captures)) in members.iter().enumerate() {
+        let name = format!("ch{i}");
+        let meta = json!({
+            "global": {"core:version":"1.2.6","core:datatype":"ci8",
+                "core:sample_rate":rate, "core:offset":offset},
+            "captures":captures, "annotations":[]
+        })
+        .to_string();
+        fs::write(dir.path().join(format!("{name}.sigmf-meta")), &meta)?;
+        fs::write(
+            dir.path().join(format!("{name}.sigmf-data")),
+            [64, 0].repeat(*len),
+        )?;
+        streams.push(json!({"name":name,"hash":format!("{:x}",Sha512::digest(meta))}));
+    }
+    let path = dir.path().join("test.sigmf-collection");
+    fs::write(
+        &path,
+        json!({"collection":{"core:version":"1.2.6","core:streams":streams}}).to_string(),
+    )?;
+    Session::open(&path)
+}
+
+#[test]
+fn utc_alignment_maps_session_times_to_stored_samples() {
+    // A 36 ns delay at 100 MS/s rounds to four samples, even across midnight.
+    let s = array(&[
+        (1024, 20, 1e8, json!([
+            {"core:sample_start":20,"core:datetime":"2026-01-01T00:00:00.000000026Z","core:global_index":200},
+            {"core:sample_start":532,"core:global_index":720}
+        ])),
+        (1024, 0, 1e8, json!([{"core:sample_start":0,"core:datetime":"2025-12-31T23:59:59.999999990Z"}])),
+    ]).unwrap();
+    assert!(s.warning.contains("UTC aligned"));
+    assert_eq!(s.len, 1036);
+    let info = s.describe();
+    let ch = &info.channels[0];
+    assert!(ch.valid_timeline(s.len));
+    assert_eq!(ch.stored_before(3), 0);
+    assert_eq!(ch.stored_before(520), 512);
+    assert_eq!(ch.stored_before(524), 512);
+    assert_eq!(ch.stored_before(s.len), 1024);
+    assert_eq!(ch.coverage(0, s.len), Some((4, 1036)));
+    assert_eq!(ch.coverage(516, 524), None);
+    assert_eq!(ch.capture(524).unwrap().frame(524) + ch.offset, 532);
+    assert_eq!(info.channels[1].coverage(1024, s.len), None);
+
+    let cfg = Settings {
+        n: 256,
+        ..Settings::default()
+    };
+    let trace = |time| {
+        s.analyze(Job::Trace(Probe {
+            channel: 0,
+            time,
+            cfg,
+            band: None,
+            span: 256,
+        }))
+    };
+    for t in [0, 3, 516, 523, 1036] {
+        assert!(trace(t).is_err());
+    }
+    for t in [4, 515, 524, 1035] {
+        assert!(trace(t).is_ok());
+    }
+    let Reply::Image(_, bytes) = s
+        .analyze(Job::Image(Tile {
+            channel: 0,
+            start: 512,
+            step: 1,
+            cfg,
+            first_bin: 0,
+            bins: cfg.n,
+        }))
+        .unwrap()
+    else {
+        panic!()
+    };
+    for x in 0..WIDTH {
+        assert_eq!(
+            bytes.iter().skip(x).step_by(WIDTH).any(|&v| v > 0),
+            !(4..12).contains(&x)
+        );
+    }
+    let request = PsdRequest {
+        channel: 0,
+        start: 0,
+        end: s.len,
+        cfg,
+        band: None,
+    };
+    let a = psd(&s, request);
+    assert_eq!(a.next, 524);
+    let b = psd(
+        &s,
+        PsdRequest {
+            start: a.next,
+            ..request
+        },
+    );
+    assert_eq!(b.next, s.len);
+    assert_eq!(a.sum, b.sum);
+    assert!(a.sum[cfg.n / 2] > 0.);
+}
+
+#[test]
+fn collections_need_actual_common_samples_and_equal_rates() {
+    let first = json!([{"core:sample_start":0,"core:datetime":"2026-01-01T00:00:00Z"}]);
+    let late = json!([{"core:sample_start":0,"core:datetime":"2026-01-01T00:00:01Z"}]);
+    let gap = json!([
+        {"core:sample_start":0,"core:datetime":"2026-01-01T00:00:00Z"},
+        {"core:sample_start":10,"core:datetime":"2026-01-01T00:00:02Z"}
+    ]);
+    for (len, captures) in [(10, first.clone()), (20, gap)] {
+        let err = array(&[
+            (len, 0, 10., captures),
+            (10, 0, 10., late.clone()),
+            (40, 0, 10., first.clone()),
+        ])
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("No common time overlap"));
+    }
+    let s = array(&[(11, 0, 10., first.clone()), (10, 0, 10., late.clone())]).unwrap();
+    assert_eq!(s.len, 20);
+    let err = array(&[(11, 0, 11., first.clone()), (10, 0, 10., late.clone())])
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("Different sample rates"));
+    let fallback = array(&[
+        (10, 0, 10., first),
+        (10, 0, 10., late),
+        (10, 0, 10., json!([])),
+    ])
+    .unwrap();
+    assert_eq!(fallback.len, 10);
+    assert!(fallback.warning.contains("missing UTC"));
+}
+
+#[test]
+fn a_later_timestamp_can_anchor_the_start_of_a_recording() {
+    let s = array(&[
+        (
+            20,
+            0,
+            10.,
+            json!([{"core:sample_start":10,"core:datetime":"2026-01-01T00:00:01Z"}]),
+        ),
+        (
+            20,
+            0,
+            10.,
+            json!([{"core:sample_start":0,"core:datetime":"2026-01-01T00:00:00.5Z"}]),
+        ),
+    ])
+    .unwrap();
+    assert_eq!(s.len, 25);
+    assert_eq!(s.source(1).captures[0].start, 5);
+    assert_eq!(s.source(0).captures[1].start, 10);
 }

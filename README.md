@@ -175,7 +175,11 @@ Drag the left edge of **Analysis** to change its width or the top edge of **Trac
 
 ## Analysis and scope
 
-The viewer supports up to 64 logical channels, displaying up to eight at a time. Collection members must share a sample rate. Channels align by stored sample position. Equal sample indices do not guarantee synchronization. Amber lines indicate capture changes.
+The viewer supports up to 64 logical channels, displaying up to eight at a time. Collection members must share a sample rate. Amber lines indicate capture changes.
+
+When every recording in a collection has a `core:datetime`, Sigmund aligns the channels by UTC to the nearest sample. Time zero is the earliest recording start. The view extends to the latest end, leaving empty space before, between and after captures. All members must share at least one sample time. If any recording lacks a timestamp, the status bar warns that first stored samples are aligned instead.
+
+Capture timestamps take precedence over `core:global_index` jumps. Between timestamps, Sigmund uses the sample rate and counter jumps to locate samples. The cursor shows elapsed time on the shared timeline and the active channel’s original sample number. Analysis skips gaps. UTC alignment does not correct clock drift or establish phase coherence.
 
 A bin-centered unit-magnitude complex sinusoid reads 0 dBFS. The default FFT uses 2048 points, a Hann window and 50% overlap. The cursor level comes from the nearest FFT bin. Spectrogram pixels combine peaks across bins and time, so their intensity can differ from a single-bin reading. **PREVIEW** indicates sparse sampling that can miss brief events. Zoom in before measuring. GPU color mapping adjusts display levels without recomputing FFTs.
 
@@ -192,7 +196,7 @@ The viewer opens SigMF recordings and collections. Standalone raw IQ files are u
 - `crates/core` owns SigMF resolution, random-access reads, DSP, tile generation and the request and reply types.
 - `crates/viewer` contains the shared viewer, native transport, browser bridge and WGSL shader. `web/index.html` is the Trunk entry point and `web/worker.js` handles local Wasm requests or calls the same-origin server.
 - `crates/storage` provides read-only disk and AWS S3 libraries for the server and desktop.
-- `crates/server` exposes library discovery, browsing and bounded analysis jobs via `POST /api/v2/analysis` with Postcard-encoded messages. Build server and client from the same revision.
+- `crates/server` exposes library discovery, browsing and bounded analysis jobs via `POST /api/v3/analysis` with Postcard-encoded messages. Build server and client from the same revision.
 
 ```sh
 cargo fmt --all --check

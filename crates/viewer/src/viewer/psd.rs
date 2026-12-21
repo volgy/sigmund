@@ -85,25 +85,11 @@ impl Scope {
         let n = self.cfg.n as u64;
         let (start, end) = if let Some(selection) = self.selection {
             let (start, end) = sample_interval(selection);
-            let end = end.min(channel.len);
-            if end <= start {
-                return None;
-            }
-            (start, end)
+            channel.coverage(start, end)?
         } else {
             let t = self.cursor.time as u64;
-            if t >= channel.len {
-                return None;
-            }
-            let index = channel
-                .captures
-                .partition_point(|c| c.start <= t)
-                .saturating_sub(1);
-            let left = channel.captures[index].start;
-            let right = channel
-                .captures
-                .get(index + 1)
-                .map_or(channel.len, |c| c.start);
+            let cap = channel.capture(t)?;
+            let (left, right) = (cap.start, cap.end);
             // Center nine Welch windows on the cursor, shifting inward at capture edges.
             let span = (n + 8 * (n / self.cfg.overlap as u64)).min(right - left);
             let start = t.saturating_sub(span / 2).clamp(left, right - span);
@@ -119,8 +105,9 @@ impl Scope {
     }
 
     fn large_transfer(&self, query: PsdRequest) -> Option<u64> {
-        let bytes = (query.end - query.start)
-            .saturating_mul(self.info.channels[query.channel].frame_size as u64);
+        let channel = &self.info.channels[query.channel];
+        let count = channel.stored_before(query.end) - channel.stored_before(query.start);
+        let bytes = count.saturating_mul(channel.frame_size as u64);
         (self.info.s3 && self.selection.is_some() && bytes > 64 * 1024 * 1024).then_some(bytes)
     }
 
@@ -353,7 +340,10 @@ impl Scope {
         };
         let mut caption = String::new();
         if let Some(query) = self.psd_query() {
-            let duration = (query.end - query.start) as f64 / self.info.rate;
+            let channel = &self.info.channels[query.channel];
+            let first = channel.stored_before(query.start);
+            let count = channel.stored_before(query.end) - first;
+            let duration = count as f64 / self.info.rate;
             caption.push_str(&format!(" · {}", units(duration, "s")));
             if let Some(e) = &self.psd
                 && e.query == query
@@ -361,7 +351,7 @@ impl Scope {
             {
                 if e.next < query.end {
                     let percent =
-                        100. * (e.next - query.start) as f64 / (query.end - query.start) as f64;
+                        100. * (channel.stored_before(e.next) - first) as f64 / count as f64;
                     caption.push_str(&format!(" · {:.0}%", percent.floor()));
                 } else {
                     let plural = if e.windows == 1 { "" } else { "s" };
@@ -435,6 +425,7 @@ mod tests {
         info.s3 = true;
         info.channels[0].frame_size = 32;
         info.channels[0].len = 10_000_000;
+        info.channels[0].captures[0].end = 10_000_000;
         let backend = Backend::new(&Context::default(), false, None).unwrap();
         let mut scope = Scope::new(info, backend);
         scope.mode = MODE;

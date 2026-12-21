@@ -12,7 +12,7 @@ self.onmessage = async ({ data }) => {
         if (server) {
             pending = new AbortController();
             const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(30000)]);
-            const response = await fetch("/api/v2/analysis", {
+            const response = await fetch("/api/v3/analysis", {
                 method: "POST", body: data, signal,
                 headers: { "Content-Type": "application/octet-stream" }
             });

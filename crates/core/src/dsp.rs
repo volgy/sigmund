@@ -1,4 +1,4 @@
-use crate::recording::Source;
+use crate::recording::{Segment, Source};
 use anyhow::Result;
 use rustfft::{Fft, FftPlanner, num_complex::Complex32 as C};
 use std::{f64::consts::TAU, sync::Arc};
@@ -184,15 +184,14 @@ pub struct Detail {
 impl Detail {
     pub fn read(probe: Probe, s: &Source, lane: usize) -> Result<Self> {
         let t = probe.time;
-        if t < 0 || t as u64 >= s.len {
+        let Some((seg, cap)) = Segment::at(&s.captures, t as u64) else {
             return Ok(Self {
                 probe,
                 spectrum: vec![],
                 iq: vec![],
                 first: t,
             });
-        }
-        let (seg, cap) = s.segment(t as u64);
+        };
         let n = probe.cfg.n;
         let mut fft = Analyzer::new(probe.cfg);
         let raw = s.read(t - n as i64 / 2, n, &[lane], seg)?;
@@ -201,7 +200,7 @@ impl Detail {
         let halo = taps.as_ref().map_or(0, |v| v.len() / 2);
         let count = probe.span.min((8_000_000 / (halo * 2 + 1)).max(512));
         let first = (t - count as i64 / 2).max(cap.start as i64);
-        let count = count.min((s.end(seg) as i64 - first).max(0) as usize);
+        let count = count.min((cap.end as i64 - first).max(0) as usize);
         let from = first - halo as i64;
         let mut iq = s.read(from, count + 2 * halo, &[lane], seg)?.pop().unwrap();
         if let (Some(b), Some(h)) = (probe.band, taps) {

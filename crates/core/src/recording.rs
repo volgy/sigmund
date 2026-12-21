@@ -1,5 +1,6 @@
-//! A frame contains one complex sample per lane. Session coordinates are relative
-//! to the first stored frame. Metadata indices retain their original offset.
+//! A frame contains one complex sample per lane. Session coordinates include
+//! collection start delays and gaps. File reads use stored frame positions.
+mod timeline;
 use crate::storage::Input;
 use anyhow::{Context, Result, bail, ensure};
 use rustfft::num_complex::Complex32 as C;
@@ -90,11 +91,34 @@ enum Data {
 }
 #[derive(PartialEq, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Segment {
+    /// Half-open interval on the session timeline.
     pub start: u64,
+    pub end: u64,
+    /// Frame in the dataset that corresponds to `start` (excluding core:offset).
+    pub stored: u64,
     pub freq: Option<f64>,
     pub utc: Option<String>,
-    pub index: u64,
+    pub index: Option<u64>,
 }
+impl Segment {
+    pub fn frame(&self, t: u64) -> u64 {
+        self.stored + (t - self.start)
+    }
+
+    /// First capture intersecting the half-open interval, skipping gaps.
+    pub fn first_in(captures: &[Self], start: u64, end: u64) -> Option<(usize, &Self)> {
+        let i = captures.partition_point(|c| c.end <= start);
+        captures
+            .get(i)
+            .filter(|c| c.start < end && start < end)
+            .map(|c| (i, c))
+    }
+
+    pub fn at(captures: &[Self], t: u64) -> Option<(usize, &Self)> {
+        Self::first_in(captures, t, t.saturating_add(1))
+    }
+}
+
 impl Source {
     pub fn frame_size(&self) -> usize {
         self.fmt.width * 2 * self.lanes
@@ -105,17 +129,23 @@ impl Source {
     }
 
     // Warm independent FFT windows together, clipping each at its capture.
-    pub(crate) fn prepare(&self, times: impl Iterator<Item = u64>, n: usize) -> Result<()> {
+    pub(crate) fn prepare(
+        &self,
+        times: impl Iterator<Item = u64>,
+        step: u64,
+        n: usize,
+    ) -> Result<()> {
         if let Data::File(file) = &self.data
             && file.remote()
         {
             let stride = self.frame_size() as u64;
             let ranges = times
-                .map(|t| {
-                    let (i, seg) = self.segment(t);
+                .filter_map(|t| {
+                    let (_, seg) = Segment::first_in(&self.captures, t, t.saturating_add(step))?;
+                    let t = t.max(seg.start);
                     let lo = t.saturating_sub(n as u64 / 2).max(seg.start);
-                    let hi = (t + n as u64 / 2).min(self.end(i));
-                    lo * stride..hi * stride
+                    let hi = (t + n as u64 / 2).min(seg.end);
+                    Some(seg.frame(lo) * stride..seg.frame(hi) * stride)
                 })
                 .collect::<Vec<_>>();
             file.prepare(&ranges)?;
@@ -123,16 +153,6 @@ impl Source {
         Ok(())
     }
 
-    pub fn segment(&self, t: u64) -> (usize, &Segment) {
-        let i = self
-            .captures
-            .partition_point(|c| c.start <= t)
-            .saturating_sub(1);
-        (i, &self.captures[i])
-    }
-    pub fn end(&self, i: usize) -> u64 {
-        self.captures.get(i + 1).map_or(self.len, |s| s.start)
-    }
     /// Fetch an interval once, even for interleaved recordings. Pad outside
     /// the current capture with zeros rather than joining unrelated captures.
     pub fn read(
@@ -143,19 +163,19 @@ impl Source {
         segment: usize,
     ) -> Result<Vec<Vec<C>>> {
         let mut out = vec![vec![C::default(); count]; lanes.len()];
-        let lo = first.max(self.captures[segment].start as i64);
-        let hi = first
-            .saturating_add(count as i64)
-            .min(self.end(segment) as i64);
+        let cap = &self.captures[segment];
+        let lo = first.max(cap.start as i64);
+        let hi = first.saturating_add(count as i64).min(cap.end as i64);
         if hi <= lo {
             return Ok(out);
         }
         let dest = (lo - first) as usize;
         let n = (hi - lo) as usize;
+        let lo = cap.frame(lo as u64);
         match &self.data {
             Data::Synthetic(data) => {
                 for (&lane, v) in lanes.iter().zip(&mut out) {
-                    v[dest..dest + n].copy_from_slice(&data[lane][lo as usize..hi as usize]);
+                    v[dest..dest + n].copy_from_slice(&data[lane][lo as usize..lo as usize + n]);
                 }
             }
             Data::File(file) => {
@@ -164,7 +184,7 @@ impl Source {
                 let mut bytes = vec![0; step.min(n) * stride];
                 for base in (0..n).step_by(step) {
                     let block = &mut bytes[..step.min(n - base) * stride];
-                    file.read_exact_at(block, (lo as u64 + base as u64) * stride as u64)
+                    file.read_exact_at(block, (lo + base as u64) * stride as u64)
                         .map_err(|e| anyhow::anyhow!("Recording read failed. {e}"))?;
                     for (&lane, v) in lanes.iter().zip(&mut out) {
                         let start = lane * self.fmt.width * 2;
@@ -351,11 +371,16 @@ impl Session {
                     start < len && captures.last().is_none_or(|s: &Segment| s.start < start),
                     "Invalid capture boundaries"
                 );
+                if let Some(prev) = captures.last_mut() {
+                    prev.end = start;
+                }
                 captures.push(Segment {
                     start,
+                    stored: start,
+                    end: len,
                     freq: cap.frequency,
                     utc: cap.datetime.clone(),
-                    index: cap.global_index.unwrap_or(cap.sample_start),
+                    index: cap.global_index,
                 });
             }
             if captures.first().is_none_or(|s| s.start > 0) {
@@ -363,9 +388,11 @@ impl Session {
                     0,
                     Segment {
                         start: 0,
+                        stored: 0,
+                        end: captures.first().map_or(len, |c| c.start),
                         freq: None,
                         utc: None,
-                        index: offset,
+                        index: None,
                     },
                 );
             }
@@ -382,24 +409,21 @@ impl Session {
                 meta: Some(m),
             });
         }
-        let len = sources.iter().map(|s| s.len).max().unwrap();
-        let warning = if sources.iter().any(|s| {
-            s.captures != sources[0].captures || s.len != len || s.offset != sources[0].offset
-        }) {
-            "Timing or tuning differs · check alignment"
-        } else if sources.len() > 1 {
-            "Collection · aligned by sample"
-        } else {
-            ""
-        };
+        let rate = rate.unwrap();
+        let warning = timeline::align(&mut sources, rate)?;
+        let len = sources
+            .iter()
+            .map(|s| s.captures.last().unwrap().end)
+            .max()
+            .unwrap();
         Ok(Arc::new(Self {
             name: p.file_name().unwrap_or_default().to_string_lossy().into(),
             sources,
             channels,
-            rate: rate.unwrap(),
+            rate,
             len,
             key: format!("{:x}", digest.finalize()),
-            warning: warning.into(),
+            warning,
             collection,
         }))
     }
@@ -465,9 +489,11 @@ impl Session {
             offset: 0,
             captures: vec![Segment {
                 start: 0,
+                stored: 0,
+                end: len as u64,
                 freq: Some(915e6),
                 utc: None,
-                index: 0,
+                index: None,
             }],
             meta: None,
         };

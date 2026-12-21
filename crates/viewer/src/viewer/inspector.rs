@@ -60,18 +60,14 @@ impl Scope {
         heading(ui, Icon::Cursor, "CURSOR");
         let channel = &self.info.channels[self.active];
         let t = self.cursor.time as u64;
-        let freq = channel
-            .captures
-            .iter()
-            .rev()
-            .find(|c| c.start <= t)
-            .and_then(|c| c.freq);
+        let cap = channel.capture(t);
+        let freq = cap.and_then(|c| c.freq);
         let offset = self.cursor.freq * self.info.rate;
         let probe = self.probe();
         let level = self
             .trace
             .as_ref()
-            .filter(|tr| tr.probe == probe && t < channel.len)
+            .filter(|tr| tr.probe == probe && cap.is_some())
             .map(|tr| {
                 let bin = (((self.cursor.freq + 0.5) * tr.spectrum.len() as f64).round() as usize)
                     .min(tr.spectrum.len() - 1);
@@ -85,8 +81,8 @@ impl Scope {
                 readout(
                     ui,
                     "Sample",
-                    if t < channel.len {
-                        (channel.offset + t).to_string()
+                    if let Some(c) = cap {
+                        (channel.offset + c.frame(t)).to_string()
                     } else {
                         "—".into()
                     },
@@ -104,7 +100,7 @@ impl Scope {
                 readout(
                     ui,
                     "Level",
-                    if t < channel.len {
+                    if cap.is_some() {
                         level.clone()
                     } else {
                         "—".into()
@@ -113,7 +109,7 @@ impl Scope {
                 let peak = self
                     .trace
                     .as_ref()
-                    .filter(|tr| tr.probe == probe && t < channel.len)
+                    .filter(|tr| tr.probe == probe && cap.is_some())
                     .and_then(|tr| {
                         tr.spectrum
                             .iter()
@@ -149,7 +145,7 @@ impl Scope {
             }
         }
         if ui
-            .add_enabled_ui(t < channel.len && level != "…", |ui| {
+            .add_enabled_ui(cap.is_some() && level != "…", |ui| {
                 action(ui, Icon::Copy, "Copy readings", false)
             })
             .inner

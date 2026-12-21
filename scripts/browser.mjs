@@ -30,7 +30,7 @@ try {
   await page.locator('#loading').waitFor({state: 'detached'});
   await page.waitForFunction(() => replies.some(r => r.size > 32768));
   await page.locator('#scope').focus();
-  const discovery = page.waitForResponse(r => r.url().endsWith('/api/v2/analysis'));
+  const discovery = page.waitForResponse(r => r.url().endsWith('/api/v3/analysis'));
   await page.keyboard.press('o');
   assert.equal((await discovery).status(), 200);
   let posts = 0;

@@ -175,7 +175,7 @@ async fn main() -> Result<()> {
     };
     let library = Library::new(roots);
     let mut app = Router::new()
-        .route("/api/v2/analysis", post(analyze))
+        .route("/api/v3/analysis", post(analyze))
         .layer(DefaultBodyLimit::max(16384));
     #[cfg(feature = "embed-web")]
     {
@@ -314,7 +314,7 @@ mod tests {
         let body = postcard::to_allocvec(&request)?;
         let mut bytes = vec![];
         agent
-            .post(&format!("{url}/api/v2/analysis"))
+            .post(&format!("{url}/api/v3/analysis"))
             .set("Content-Type", "application/octet-stream")
             .send_bytes(&body)?
             .into_reader()

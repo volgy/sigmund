@@ -486,7 +486,7 @@ impl Scope {
     fn probe(&self) -> Probe {
         Probe {
             channel: self.active,
-            time: (self.cursor.time as u64).min(self.info.channels[self.active].len - 1) as i64,
+            time: self.cursor.time as i64,
             cfg: self.cfg,
             span: 4096,
             band: if self.tuned { self.band() } else { None },
@@ -665,7 +665,10 @@ impl Scope {
                 if !self.backend.busy && self.issue.is_none() {
                     let probe = self.probe();
                     let psd = self.pending_psd();
-                    if self.trace.as_ref().is_none_or(|t| t.probe != probe)
+                    if self.info.channels[self.active]
+                        .capture(probe.time as u64)
+                        .is_some()
+                        && self.trace.as_ref().is_none_or(|t| t.probe != probe)
                         && (missing.is_none() || self.trace.is_none())
                     {
                         self.request(Job::Trace(probe));

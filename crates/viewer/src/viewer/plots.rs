@@ -135,25 +135,28 @@ impl Scope {
                 }
             }
             let p = ui.painter_at(rect);
-            p.rect_filled(rect, 0., Color32::from_rgb(6, 12, 20));
+            let background = Color32::from_rgb(6, 12, 20);
+            p.rect_filled(rect, 0., background);
             let view = self.view;
             let x =
                 |time: f64| rect.left() + ((time - view.start) / view.span) as f32 * rect.width();
             let y =
                 |freq: f64| rect.bottom() - ((freq - view.low) / view.band) as f32 * rect.height();
             let step = self.step(rect.width());
-            let span = step * WIDTH as u64;
+            let span = step.saturating_mul(WIDTH as u64);
             let bins = (view.band * self.cfg.n as f64).round() as usize;
             let first_bin = ((view.low + 0.5) * self.cfg.n as f64).round() as usize;
             let mut start = view.start as u64 / span * span;
-            let end = (view.start + view.span).min(self.info.channels[channel].len as f64);
+            let track = &self.info.channels[channel];
+            let end = (view.start + view.span).min(track.captures.last().unwrap().end as f64);
+            let visible = track.coverage(view.start as u64, end.ceil() as u64);
             // One coarse tile covers the whole visible interval. Draw it behind
             // precise tiles, prioritizing a first look at every visible channel.
             let coarse = self.step(WIDTH as f32);
             if self.info.s3
                 && step > 8 * (self.cfg.n / self.cfg.overlap) as u64
                 && coarse > step
-                && view.start < end
+                && visible.is_some()
             {
                 let tile = Tile {
                     channel,
@@ -176,6 +179,13 @@ impl Scope {
                 }
             }
             while (start as f64) < end {
+                let next = start.saturating_add(span);
+                let lo = view.start.max(start as f64);
+                let hi = end.min(next as f64);
+                if track.coverage(lo as u64, hi.ceil() as u64).is_none() {
+                    start = next;
+                    continue;
+                }
                 let tile = Tile {
                     channel,
                     start,
@@ -184,8 +194,6 @@ impl Scope {
                     first_bin,
                     bins,
                 };
-                let lo = view.start.max(start as f64);
-                let hi = end.min((start + span) as f64);
                 let area = Rect::from_min_max(pos2(x(lo), r.top()), pos2(x(hi), r.bottom()));
                 let params = [
                     ((lo - start as f64) / span as f64) as f32,
@@ -196,7 +204,26 @@ impl Scope {
                 if !gpu.paint(&p, tile, area, params) && missing.is_none() {
                     missing = Some(tile);
                 }
-                start += span;
+                start = next;
+            }
+            // Mask partial pixels at the start and at gaps, even on coarse previews.
+            let mut previous = view.start;
+            let first = track
+                .captures
+                .partition_point(|c| c.end as f64 <= view.start);
+            for cap in &track.captures[first..] {
+                let right = (cap.start as f64).min(end);
+                if right > previous {
+                    p.rect_filled(
+                        Rect::from_x_y_ranges(x(previous)..=x(right), rect.y_range()),
+                        0.,
+                        background,
+                    );
+                }
+                previous = cap.end as f64;
+                if previous >= end {
+                    break;
+                }
             }
             for i in 1..5 {
                 p.vline(
@@ -210,8 +237,11 @@ impl Scope {
                 y(0.),
                 Stroke::new(1., Color32::from_white_alpha(45)),
             );
-            for cap in self.info.channels[channel].captures.iter().skip(1) {
-                if (cap.start as f64) >= view.start && (cap.start as f64) < end {
+            for cap in &track.captures[first.max(1)..] {
+                if cap.start as f64 >= end {
+                    break;
+                }
+                if (cap.start as f64) >= view.start {
                     p.vline(x(cap.start as f64), rect.y_range(), Stroke::new(1.5, GOLD));
                 }
             }
@@ -455,10 +485,10 @@ impl Scope {
             Stroke::new(1., MUTED.gamma_multiply(0.5)),
         );
         if let Some(t) = &self.trace
-            && t.probe.channel == self.active
-            && t.probe.cfg == self.cfg
-            && t.probe.band == self.probe().band
-            && self.cursor.time < self.info.channels[self.active].len as f64
+            && t.probe == self.probe()
+            && self.info.channels[self.active]
+                .capture(t.probe.time as u64)
+                .is_some()
         {
             let line = |mode: usize, c| {
                 let values = &t.traces[mode];

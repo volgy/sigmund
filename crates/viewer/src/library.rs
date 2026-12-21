@@ -568,12 +568,7 @@ impl Browser {
                     && info.len <= i64::MAX as u64
                     && info.rate.is_finite()
                     && info.rate > 0.
-                    && info.channels.iter().all(|c| {
-                        c.len > 0
-                            && c.len <= info.len
-                            && c.offset.checked_add(c.len).is_some()
-                            && !c.captures.is_empty()
-                    }) =>
+                    && info.channels.iter().all(|c| c.valid_timeline(info.len)) =>
             {
                 self.opened();
                 return Some((info, backend));

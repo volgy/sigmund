@@ -3,7 +3,7 @@ use crate::{
     dsp::*,
     recording::{Segment, Session},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub const WIDTH: usize = 128;
@@ -16,7 +16,46 @@ pub struct Channel {
     pub frame_size: usize,
     pub captures: Vec<Segment>,
     pub offset: u64,
+    /// Stored frames, excluding start delay and gaps.
     pub len: u64,
+}
+
+impl Channel {
+    pub fn valid_timeline(&self, duration: u64) -> bool {
+        let mut previous = 0;
+        let mut stored = 0;
+        for cap in &self.captures {
+            if cap.start < previous
+                || cap.end <= cap.start
+                || cap.end > duration
+                || cap.stored != stored
+            {
+                return false;
+            }
+            stored = cap.frame(cap.end);
+            previous = cap.end;
+        }
+        stored > 0 && stored == self.len && self.offset.checked_add(stored).is_some()
+    }
+
+    /// File position of the first sample at or after a timeline boundary.
+    pub fn stored_before(&self, t: u64) -> u64 {
+        let i = self.captures.partition_point(|c| c.end <= t);
+        self.captures
+            .get(i)
+            .map_or(self.len, |c| c.frame(t.max(c.start)))
+    }
+
+    pub fn capture(&self, t: u64) -> Option<&Segment> {
+        Segment::at(&self.captures, t).map(|(_, cap)| cap)
+    }
+
+    /// Trim empty margins, retaining any gaps between the first and last samples.
+    pub fn coverage(&self, start: u64, end: u64) -> Option<(u64, u64)> {
+        let (_, first) = Segment::first_in(&self.captures, start, end)?;
+        let last = self.captures.partition_point(|c| c.start < end) - 1;
+        Some((start.max(first.start), end.min(self.captures[last].end)))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -179,7 +218,7 @@ impl Session {
                 ensure!(
                     p.channel < self.channels.len()
                         && p.time >= 0
-                        && (p.time as u64) < self.source(p.channel).len
+                        && Segment::at(&self.source(p.channel).captures, p.time as u64).is_some()
                         && p.span <= 16384,
                     "Invalid probe"
                 );
@@ -206,13 +245,15 @@ impl Session {
         validate(cfg)?;
         validate_band(band)?;
         ensure!(
-            channel < self.channels.len() && start < end && end <= self.source(channel).len,
+            channel < self.channels.len() && start < end && end <= self.len,
             "Invalid PSD interval"
         );
         let s = self.source(channel);
         let lane = self.channels[channel].1;
-        let (seg, _) = s.segment(start);
-        let limit = s.end(seg).min(end);
+        let (seg, cap) =
+            Segment::first_in(&s.captures, start, end).context("No samples in PSD interval")?;
+        let start = start.max(cap.start);
+        let limit = cap.end.min(end);
         let taps = band.map(Band::kernel);
         let halo = taps.as_ref().map_or(0, |t| t.len() / 2);
         // Bound each job even for a very long selection or a narrow isolated band.
@@ -233,7 +274,7 @@ impl Session {
         let next = if candidate + cfg.n as u64 <= limit {
             candidate
         } else {
-            limit
+            s.captures.get(seg + 1).map_or(end, |c| c.start.min(end))
         };
         Ok(PsdBatch {
             request,
@@ -277,7 +318,7 @@ impl Session {
         };
         let end = start
             .saturating_add(step.saturating_mul(WIDTH as u64))
-            .min(s.len);
+            .min(s.captures.last().unwrap().end);
         // Bound speculative reads even for wide, interleaved frames.
         let batch = (32 * 1024 * 1024 / (s.frame_size() * cfg.n)).clamp(1, WIDTH);
         for col in 0..WIDTH {
@@ -286,6 +327,7 @@ impl Session {
                     (col..(col + batch).min(WIDTH))
                         .map(|i| start.saturating_add(step.saturating_mul(i as u64)))
                         .take_while(|&t| t < end),
+                    step,
                     cfg.n,
                 )?;
             }
@@ -295,13 +337,14 @@ impl Session {
             }
             let mut power = [0.; HEIGHT];
             let mut t = t0;
-            while t < t0.saturating_add(step).min(end) {
-                let (seg, _) = s.segment(t);
+            let limit = t0.saturating_add(step).min(end);
+            while let Some((seg, cap)) = Segment::first_in(&s.captures, t, limit) {
+                t = t.max(cap.start);
                 if current != Some(seg) || t - base + cfg.n as u64 > data.len() as u64 {
                     let ahead = if tile.sparse() {
                         0
                     } else {
-                        (end - t).min(65536)
+                        (cap.end.min(end) - t).min(65536)
                     };
                     data = s
                         .read(
