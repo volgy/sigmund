@@ -1,7 +1,7 @@
-// Render the toolbar's Sine vector at each native macOS icon size.
+// Render the toolbar logo at each native macOS icon size.
 import AppKit
 
-guard let mark = NSImage(contentsOfFile: "design/logos/session/b-sine.svg") else {
+guard let mark = NSImage(contentsOfFile: "design/logo.svg") else {
     fatalError("Cannot load the sigmund logo")
 }
 mark.cacheMode = .never
