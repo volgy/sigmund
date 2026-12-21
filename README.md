@@ -108,8 +108,8 @@ The viewer opens SigMF recordings and collections. Raw binary import, metadata a
 ## Development
 
 - `crates/core` owns SigMF resolution, random-access reads, DSP, tile generation and the request and reply types.
-- `src` contains the shared viewer, native transport, browser bridge and WGSL shader. `worker.js` handles local Wasm requests or calls the same-origin server.
-- `server` exposes a read-only catalog and bounded analysis jobs via `POST /api/v1/analysis` with Postcard-encoded messages. Build server and client from the same revision.
+- `crates/viewer` contains the shared viewer, native transport, browser bridge and WGSL shader. `web/index.html` is the Trunk entry point and `web/worker.js` handles local Wasm requests or calls the same-origin server.
+- `crates/server` exposes a read-only catalog and bounded analysis jobs via `POST /api/v1/analysis` with Postcard-encoded messages. Build server and client from the same revision.
 
 ```sh
 cargo fmt --all --check

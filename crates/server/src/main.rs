@@ -133,13 +133,16 @@ async fn embedded(uri: axum::http::Uri) -> Response {
     let (mime, data): (&str, &'static [u8]) = match uri.path() {
         "/" | "/index.html" => (
             "text/html; charset=utf-8",
-            include_bytes!("../../dist/index.html"),
+            include_bytes!("../../../dist/index.html"),
         ),
-        "/worker.js" => ("text/javascript", include_bytes!("../../dist/worker.js")),
-        "/sigmund.js" => ("text/javascript", include_bytes!("../../dist/sigmund.js")),
+        "/worker.js" => ("text/javascript", include_bytes!("../../../dist/worker.js")),
+        "/sigmund.js" => (
+            "text/javascript",
+            include_bytes!("../../../dist/sigmund.js"),
+        ),
         "/sigmund_bg.wasm" => (
             "application/wasm",
-            include_bytes!("../../dist/sigmund_bg.wasm"),
+            include_bytes!("../../../dist/sigmund_bg.wasm"),
         ),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };

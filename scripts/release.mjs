@@ -1,4 +1,4 @@
-// cargo-release invokes this hook from the root package. CI checks the tagged commit independently.
+// cargo-release invokes this hook from crates/viewer. CI checks the tagged commit independently.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { plan, releaseKind } from './release-policy.mjs';

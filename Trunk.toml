@@ -1,3 +1,8 @@
 [build]
+target = "web/index.html"
+dist = "dist"
 filehash = false
 locked = true
+
+[watch]
+watch = ["web", "crates/viewer", "crates/core", "Cargo.toml", "Cargo.lock"]
