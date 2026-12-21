@@ -4,6 +4,10 @@
   sigmund
 </h1>
 <p align="center"><em>Psychoanalysis for signals.</em></p>
+<p align="center">
+  <a href="https://github.com/volgy/sigmund/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/volgy/sigmund/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="Build and test on main"></a>
+  <a href="https://github.com/volgy/sigmund/actions/workflows/release.yml"><img src="https://github.com/volgy/sigmund/actions/workflows/release.yml/badge.svg?event=release" alt="Publish server image"></a>
+</p>
 
 Sigmund is a Rust viewer for recorded complex I/Q. The native desktop and WebAssembly builds share an egui interface, a wgpu renderer and the same signal processing code.
 
