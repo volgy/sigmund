@@ -7,8 +7,12 @@ mod viewer;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    // Otherwise eframe replaces even the macOS bundle icon with its own.
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../../design/icon.png"))
+        .expect("invalid Sigmund app icon");
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
+            .with_icon(icon)
             .with_inner_size([1380., 880.])
             .with_min_inner_size([860., 580.]),
         ..Default::default()
