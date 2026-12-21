@@ -13,6 +13,7 @@ pub const HEIGHT: usize = 256;
 pub struct Channel {
     pub name: String,
     pub datatype: String,
+    pub frame_size: usize,
     pub captures: Vec<Segment>,
     pub offset: u64,
     pub len: u64,
@@ -20,6 +21,7 @@ pub struct Channel {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Recording {
+    pub s3: bool,
     pub name: String,
     pub key: String,
     pub rate: f64,
@@ -45,10 +47,30 @@ impl Tile {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Location {
+    pub library: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Entry {
+    pub name: String,
+    pub directory: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Page {
+    pub entries: Vec<Entry>,
+    pub next: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
-    Catalog,
+    Libraries,
+    List(Location, Option<String>),
+    OpenLibrary(Location),
     Open(String),
-    Analyze { name: String, key: String, job: Job },
+    Analyze { key: String, job: Job },
     BuildInfo,
 }
 
@@ -79,7 +101,9 @@ pub struct PsdBatch {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Reply {
-    Catalog(Vec<String>),
+    Libraries(Vec<String>),
+    Page(Page),
+    Missing(Vec<String>),
     Opened(Recording),
     Image(Tile, Vec<u8>),
     Trace {
@@ -128,6 +152,7 @@ impl Session {
                         s.name.clone()
                     },
                     datatype: s.datatype.clone(),
+                    frame_size: s.frame_size(),
                     captures: s.captures.clone(),
                     len: s.len,
                     offset: s.offset,
@@ -135,6 +160,7 @@ impl Session {
             })
             .collect();
         Recording {
+            s3: self.source(0).remote(),
             name: self.name.clone(),
             key: self.key.clone(),
             rate: self.rate,
@@ -252,7 +278,17 @@ impl Session {
         let end = start
             .saturating_add(step.saturating_mul(WIDTH as u64))
             .min(s.len);
+        // Bound speculative reads even for wide, interleaved frames.
+        let batch = (32 * 1024 * 1024 / (s.frame_size() * cfg.n)).clamp(1, WIDTH);
         for col in 0..WIDTH {
+            if tile.sparse() && s.remote() && col % batch == 0 {
+                s.prepare(
+                    (col..(col + batch).min(WIDTH))
+                        .map(|i| start.saturating_add(step.saturating_mul(i as u64)))
+                        .take_while(|&t| t < end),
+                    cfg.n,
+                )?;
+            }
             let t0 = start.saturating_add(step.saturating_mul(col as u64));
             if t0 >= end {
                 break;

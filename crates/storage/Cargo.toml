@@ -1,0 +1,20 @@
+[package]
+name = "sigmund-storage"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sigmund-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+aws-config = "1"
+aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "rustls", "default-https-client"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+futures-util = "0.3"
+bytes = "1"
+tokio-util = { version = "0.7", features = ["rt"] }
+
+[dev-dependencies]
+axum = "0.8"
+tempfile = "3"
+postcard.workspace = true

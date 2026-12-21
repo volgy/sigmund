@@ -57,6 +57,13 @@ pub(super) fn theme(ctx: &Context) {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Icon {
     Open,
+    Files,
+    Cloud,
+    Array,
+    Refresh,
+    Up,
+    Right,
+    Left,
     Analysis,
     Trace,
     Fit,
@@ -70,7 +77,7 @@ pub(crate) enum Icon {
 }
 
 impl Icon {
-    fn paint(self, p: &Painter, r: Rect, color: Color32) {
+    pub(crate) fn paint(self, p: &Painter, r: Rect, color: Color32) {
         let at = |x, y| r.center() + vec2(x, y);
         let stroke = Stroke::new(1.5, color);
         let path = |points: &[(f32, f32)]| {
@@ -80,6 +87,50 @@ impl Icon {
             ));
         };
         match self {
+            Self::Files => {
+                p.rect_stroke(r.shrink2(vec2(0.5, 1.5)), 2., stroke, StrokeKind::Inside);
+                path(&[(-2., -5.), (-2., 5.)]);
+            }
+            Self::Cloud => {
+                path(&[
+                    (-5., 4.),
+                    (-7., 2.),
+                    (-7., 0.),
+                    (-5., -2.),
+                    (-4., -2.),
+                    (-3., -4.),
+                    (-1., -5.),
+                    (1., -5.),
+                    (3., -4.),
+                    (4., -2.),
+                    (6., -1.),
+                    (7., 1.),
+                    (6., 3.),
+                    (4., 4.),
+                    (-5., 4.),
+                ]);
+            }
+            Self::Array => {
+                for y in [-4., 0., 4.] {
+                    path(&[(-6., y - 2.), (0., y), (6., y - 2.)]);
+                }
+            }
+            Self::Right => path(&[(-2., -4.), (2., 0.), (-2., 4.)]),
+            Self::Left => path(&[(2., -4.), (-2., 0.), (2., 4.)]),
+            Self::Up => path(&[(-5., 0.), (0., -5.), (5., 0.), (0., -5.), (0., 6.)]),
+            Self::Refresh => {
+                path(&[
+                    (5., -2.),
+                    (3., -5.),
+                    (-1., -6.),
+                    (-5., -3.),
+                    (-6., 1.),
+                    (-4., 5.),
+                    (1., 6.),
+                    (5., 3.),
+                ]);
+                path(&[(1., -2.), (5., -2.), (5., -6.)]);
+            }
             Self::Open => {
                 path(&[
                     (-6., 4.),

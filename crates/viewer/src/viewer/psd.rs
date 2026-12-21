@@ -118,11 +118,57 @@ impl Scope {
         })
     }
 
+    fn large_transfer(&self, query: PsdRequest) -> Option<u64> {
+        let bytes = (query.end - query.start)
+            .saturating_mul(self.info.channels[query.channel].frame_size as u64);
+        (self.info.s3 && self.selection.is_some() && bytes > 64 * 1024 * 1024).then_some(bytes)
+    }
+
+    pub(super) fn transfer_controls(&mut self, ui: &mut Ui) -> bool {
+        let Some(query) = self.psd_query() else {
+            self.approved = None;
+            return false;
+        };
+        if self.approved != Some(query) {
+            self.approved = None;
+        }
+        let Some(bytes) = self.large_transfer(query) else {
+            return false;
+        };
+        if self.approved.is_none() {
+            ui.horizontal(|ui| {
+                ui.label(format!(
+                    "Estimated S3 read · {:.1} MiB",
+                    bytes as f64 / 1048576.
+                ));
+                if ui.button("Run analysis").clicked() {
+                    self.approved = Some(query);
+                }
+            });
+            return true;
+        }
+        if self
+            .psd
+            .as_ref()
+            .is_none_or(|p| p.query != query || p.pending().is_some())
+            && ui.button("Cancel analysis").clicked()
+        {
+            self.approved = None;
+            self.backend.cancel();
+            self.psd = None;
+            return true;
+        }
+        false
+    }
+
     pub(super) fn pending_psd(&mut self) -> Option<PsdRequest> {
         if !self.drawer || self.mode != MODE {
             return None;
         }
         let query = self.psd_query()?;
+        if self.large_transfer(query).is_some() && self.approved != Some(query) {
+            return None;
+        }
         if self.psd.as_ref().is_none_or(|p| p.query != query) {
             self.psd = Some(Estimate::new(query));
         }
@@ -384,9 +430,35 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn large_s3_psd_requires_approval_for_the_exact_selection() {
+        let mut info = sigmund_core::recording::Session::demo().describe();
+        info.s3 = true;
+        info.channels[0].frame_size = 32;
+        info.channels[0].len = 10_000_000;
+        let backend = Backend::new(&Context::default(), false, None).unwrap();
+        let mut scope = Scope::new(info, backend);
+        scope.mode = MODE;
+        scope.selection = Some([
+            Mark::default(),
+            Mark {
+                time: 3_000_000.,
+                freq: 0.,
+            },
+        ]);
+        assert!(scope.pending_psd().is_none());
+        scope.approved = scope.psd_query();
+        assert!(scope.pending_psd().is_some());
+        scope.selection.as_mut().unwrap()[1].time += 1.;
+        assert!(scope.pending_psd().is_none());
+        scope.selection = None;
+        assert!(scope.pending_psd().is_some());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn switching_bands_does_not_change_the_averaging_interval() {
         let info = sigmund_core::recording::Session::demo().describe();
-        let backend = Backend::new(&Context::default(), "").unwrap();
+        let backend = Backend::new(&Context::default(), false, None).unwrap();
         let mut scope = Scope::new(info, backend);
         let cursor = scope.psd_query().unwrap();
         scope.selection = Some([

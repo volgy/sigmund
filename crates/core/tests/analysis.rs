@@ -1,20 +1,19 @@
 use rustfft::num_complex::Complex32 as C;
 use serde_json::json;
 use sha2::{Digest, Sha512};
-use sigmund_core::{
-    analysis::*,
-    dsp::*,
-    recording::{Raw, Session},
-};
+use sigmund_core::{analysis::*, dsp::*, recording::Session};
 use std::fs;
 
-fn raw(lanes: usize) -> Raw {
-    Raw {
-        lanes,
-        datatype: "ci16_le".into(),
-        rate: 10e6,
-        center: 915e6,
-    }
+fn fixture(p: &std::path::Path, datatype: &str) -> anyhow::Result<std::sync::Arc<Session>> {
+    let meta = p.with_extension("sigmf-meta");
+    fs::write(
+        &meta,
+        json!({"global":{"core:version":"1.2.6","core:datatype":datatype,
+        "core:dataset":p.file_name().unwrap().to_str().unwrap(),"core:sample_rate":1e7},
+        "captures":[{"core:sample_start":0,"core:frequency":915e6}],"annotations":[]})
+        .to_string(),
+    )?;
+    Session::open(&meta)
 }
 
 #[test]
@@ -34,8 +33,8 @@ fn collections_match_interleaved_recordings() {
     let h2 = write("b", 1, &[255, 254, 253, 252, 251, 250]);
     let col = file("array.sigmf-collection");
     fs::write(&col,json!({"collection":{"core:version":"1.2.6","core:streams":[{"name":"a.0","hash":h1},["b",h2]]}}).to_string()).unwrap();
-    let a = Session::open(&file("both.sigmf-data"), None).unwrap();
-    let b = Session::open(&col, None).unwrap();
+    let a = Session::open(&file("both.sigmf-data")).unwrap();
+    let b = Session::open(&col).unwrap();
     assert_eq!(a.len, 3);
     assert_eq!(b.channels.len(), 2);
     let full = a.source(0).read(0, 3, &[0, 1], 0).unwrap();
@@ -52,14 +51,14 @@ fn collections_match_interleaved_recordings() {
     );
     fs::write(file("b.sigmf-meta"), b"changed").unwrap();
     assert!(
-        Session::open(&col, None)
+        Session::open(&col)
             .err()
             .unwrap()
             .to_string()
             .contains("hash mismatch")
     );
     fs::remove_file(file("a.0.sigmf-data")).unwrap();
-    assert!(Session::open(&col, None).is_err());
+    assert!(Session::open(&col).is_err());
 }
 #[test]
 fn complex_formats() {
@@ -81,9 +80,8 @@ fn complex_formats() {
                 v.reverse()
             }
             fs::write(&p, v.repeat(2)).unwrap();
-            let mut params = raw(1);
-            params.datatype = format!("c{kind}{}", if width == 1 { "" } else { endian });
-            let session = Session::open(&p, Some(params)).unwrap();
+            let datatype = format!("c{kind}{}", if width == 1 { "" } else { endian });
+            let session = fixture(&p, &datatype).unwrap();
             assert_eq!(
                 session.source(0).read(0, 1, &[0], 0).unwrap()[0][0],
                 C::new(-0.5, -0.5)
@@ -92,7 +90,7 @@ fn complex_formats() {
     }
     for bytes in [vec![], vec![0; 7]] {
         fs::write(&p, bytes).unwrap();
-        assert!(Session::open(&p, Some(raw(2))).is_err())
+        assert!(fixture(&p, "ci32_le").is_err())
     }
 }
 #[test]
@@ -124,14 +122,7 @@ fn calibrated_fft_and_block_consistent_filter() {
             .collect::<Vec<_>>(),
     )
     .unwrap();
-    let s = Session::open(
-        &p,
-        Some(Raw {
-            datatype: "cf32_le".to_string(),
-            ..raw(1)
-        }),
-    )
-    .unwrap();
+    let s = fixture(&p, "cf32_le").unwrap();
     let probe = |time| {
         Detail::read(
             Probe {
@@ -170,7 +161,7 @@ fn tiles_and_cursor_agree_on_negative_frequency() {
             .repeat(4096),
     )
     .unwrap();
-    let session = Session::open(&path, Some(raw(1))).unwrap();
+    let session = fixture(&path, "ci16_le").unwrap();
     let cfg = Settings::default();
     let tile = Tile {
         channel: 0,
@@ -231,7 +222,7 @@ fn large_file_tile_uses_64_bit_offsets() {
     let count = (1u64 << 32) + 4096;
     let file = fs::File::create(&path).unwrap();
     file.set_len(count * 4).unwrap();
-    let s = Session::open(&path, Some(raw(1))).unwrap();
+    let s = fixture(&path, "ci16_le").unwrap();
     let job = Job::Image(Tile {
         channel: 0,
         start: count - 128,
@@ -267,7 +258,7 @@ fn welch_density_integrates_to_signal_power_and_tracks_tuning() {
             .repeat(8192),
     )
     .unwrap();
-    let session = Session::open(&path, Some(raw(1))).unwrap();
+    let session = fixture(&path, "ci16_le").unwrap();
     for window in 0..4 {
         for n in [256, 2048, 8192] {
             let cfg = Settings {
@@ -355,7 +346,7 @@ fn welch_restarts_at_capture_boundaries() {
     let mut samples = [64, 0].repeat(3000);
     samples.resize(2 * 3100, 0);
     fs::write(meta.with_extension("sigmf-data"), samples).unwrap();
-    let session = Session::open(&meta, None).unwrap();
+    let session = Session::open(&meta).unwrap();
     let request = PsdRequest {
         channel: 0,
         cfg: Settings::default(),
@@ -386,7 +377,7 @@ fn welch_batches_preserve_overlap_and_average_in_linear_units() {
     let mut data = [0, 64, 0, 0].repeat(frames / 2);
     data.resize(frames * 4, 0);
     fs::write(&path, data).unwrap();
-    let s = Session::open(&path, Some(raw(1))).unwrap();
+    let s = fixture(&path, "ci16_le").unwrap();
     for overlap in [1, 2, 4] {
         let mut req = PsdRequest {
             channel: 0,
@@ -411,4 +402,23 @@ fn welch_batches_preserve_overlap_and_average_in_linear_units() {
         assert_eq!(windows, 1 + (frames - n) / (n / overlap));
         assert!((power / windows as f64 * s.rate / n as f64 - 0.125).abs() < 1e-6);
     }
+}
+
+#[test]
+fn browser_companions_and_sigmf_only() {
+    use sigmund_core::{recording::missing_files, storage::Input};
+    let dir = tempfile::tempdir().unwrap();
+    let get = |p: &std::path::Path| Input::disk(&dir.path().join(p)).ok();
+    let data = std::path::Path::new("tone.sigmf-data");
+    assert_eq!(missing_files(data, get), ["tone.sigmf-meta"]);
+    let custom = dir.path().join("tone.iq");
+    fs::write(&custom, [0; 4]).unwrap();
+    assert!(Session::open(&custom).is_err());
+    assert!(fixture(&custom, "ci16_le").is_ok());
+    assert!(Session::open(&dir.path().join(data)).is_err());
+    fs::remove_file(custom).unwrap();
+    assert_eq!(
+        missing_files(std::path::Path::new("tone.sigmf-meta"), get),
+        ["tone.iq"]
+    );
 }

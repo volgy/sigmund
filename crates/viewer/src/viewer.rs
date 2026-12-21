@@ -9,12 +9,12 @@ use eframe::egui::*;
 use sigmund_core::{analysis::*, dsp::*};
 
 pub const GOLD: Color32 = Color32::from_rgb(255, 183, 77);
-const ICE: Color32 = Color32::from_rgb(107, 222, 232);
-const MUTED: Color32 = Color32::from_rgb(144, 162, 178);
+pub(crate) const ICE: Color32 = Color32::from_rgb(107, 222, 232);
+pub(crate) const MUTED: Color32 = Color32::from_rgb(144, 162, 178);
 const LINE: Color32 = Color32::from_rgb(40, 53, 66);
 const DARK: Color32 = Color32::from_rgb(11, 16, 23);
-const PANEL: Color32 = Color32::from_rgb(20, 28, 37);
-const PAPER: Color32 = Color32::from_rgb(227, 236, 242);
+pub(crate) const PANEL: Color32 = Color32::from_rgb(20, 28, 37);
+pub(crate) const PAPER: Color32 = Color32::from_rgb(227, 236, 242);
 
 pub struct Viewer {
     about: Option<About>,
@@ -23,7 +23,7 @@ pub struct Viewer {
     scope: Option<Scope>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct View {
     start: f64,
     span: f64,
@@ -85,6 +85,8 @@ struct Scope {
     info: Recording,
     backend: Backend,
     view: View,
+    last_view: View,
+    resume_at: f64,
     previous: Vec<View>,
     cursor: Mark,
     selection: Option<[Mark; 2]>,
@@ -99,6 +101,7 @@ struct Scope {
     wheel: f32,
     trace: Option<Trace>,
     psd: Option<psd::Estimate>,
+    approved: Option<PsdRequest>,
     issue: Option<String>,
     panel: bool,
     drawer: bool,
@@ -128,8 +131,14 @@ impl About {
             pending: None,
             server: None,
         };
-        if let Some(url) = scope.map(|s| &s.backend.url).filter(|url| !url.is_empty()) {
-            match Backend::new(ctx, url).and_then(|mut b| {
+        if scope.is_some_and(|s| s.backend.server) {
+            match Backend::new(
+                ctx,
+                true,
+                #[cfg(not(target_arch = "wasm32"))]
+                None,
+            )
+            .and_then(|mut b| {
                 b.request(Request::BuildInfo)?;
                 Ok(b)
             }) {
@@ -197,10 +206,21 @@ impl eframe::App for Viewer {
         let ctx = ui.ctx().clone();
         if let Some((info, backend)) = self.library.poll(&ctx) {
             self.gpu.clear();
-            self.scope = Some(Scope::new(info, backend));
+            let mut next = Scope::new(info, backend);
+            if let Some(old) = &self.scope {
+                next.panel = old.panel;
+                next.drawer = old.drawer;
+            }
+            self.scope = Some(next);
         }
-        if self.about.is_none() && !self.library.visible && ctx.input(|i| i.key_pressed(Key::O)) {
-            self.library.show(&ctx);
+        let typing = ctx.egui_wants_keyboard_input();
+        if self.about.is_none() && !typing && !self.library.editing_location() {
+            if ctx.input(|i| i.key_pressed(Key::O)) {
+                self.library.show(&ctx);
+            }
+            if ctx.input(|i| i.key_pressed(Key::B)) {
+                self.library.toggle(&ctx);
+            }
         }
         Panel::top("header")
             .frame(
@@ -214,19 +234,30 @@ impl eframe::App for Viewer {
                         self.about = Some(About::new(&ctx, self.scope.as_ref()));
                     }
                     ui.add_space(10.);
-                    if action(ui, Icon::Open, "Open…", false).clicked() {
+                    if action(ui, Icon::Open, "Open…", false)
+                        .on_hover_text("Open a recording (O)")
+                        .clicked()
+                    {
                         self.library.show(&ctx);
                     }
                     ui.separator();
-                    if let Some(s) = &mut self.scope {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Some(s) = &mut self.scope {
                             if action(ui, Icon::Analysis, "Analysis", s.panel).clicked() {
                                 s.panel = !s.panel;
                             }
                             if action(ui, Icon::Trace, "Trace", s.drawer).clicked() {
                                 s.drawer = !s.drawer;
                             }
-                            if self.library.opening {
+                        }
+                        if action(ui, Icon::Files, "Files", self.library.files_visible())
+                            .on_hover_text("Toggle the Files sidebar (B)")
+                            .clicked()
+                        {
+                            self.library.toggle(&ctx);
+                        }
+                        if let Some(s) = &self.scope {
+                            if self.library.opening() {
                                 ui.spinner();
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -235,12 +266,17 @@ impl eframe::App for Viewer {
                                         .truncate(),
                                 );
                             });
-                        });
-                    }
+                        }
+                    });
                 });
             });
+        self.library.sidebar(ui);
         if let Some(s) = &mut self.scope {
-            if !self.library.visible && self.about.is_none() {
+            if !self.library.modal()
+                && self.about.is_none()
+                && !typing
+                && !ctx.egui_wants_keyboard_input()
+            {
                 s.keys(&ctx);
             }
             s.update(&mut self.gpu);
@@ -250,7 +286,7 @@ impl eframe::App for Viewer {
                 .frame(Frame::new().fill(DARK))
                 .show(ui, |ui| {
                     ui.centered_and_justified(|ui| {
-                        if self.library.opening {
+                        if self.library.opening() {
                             ui.spinner();
                         } else {
                             ui.weak("Open a SigMF recording to start");
@@ -275,6 +311,8 @@ impl Scope {
             info,
             backend,
             view,
+            last_view: view,
+            resume_at: 0.,
             previous: vec![],
             visible,
             active: 0,
@@ -289,6 +327,7 @@ impl Scope {
             mode: 0,
             trace: None,
             psd: None,
+            approved: None,
             issue: None,
             panel: true,
             drawer: true,
@@ -333,7 +372,6 @@ impl Scope {
 
     fn request(&mut self, job: Job) {
         if let Err(e) = self.backend.request(Request::Analyze {
-            name: self.info.name.clone(),
             key: self.info.key.clone(),
             job,
         }) {
@@ -470,12 +508,7 @@ impl Scope {
                             self.issue = None;
                         }
                     } else {
-                        let source = if self.backend.url.is_empty() {
-                            "Local"
-                        } else {
-                            &self.backend.url
-                        };
-                        ui.colored_label(ICE, source);
+                        ui.colored_label(ICE, &self.backend.label);
                         ui.separator();
                         ui.monospace(format!(
                             "{} CH    {}S/s    {} samples",
@@ -614,6 +647,21 @@ impl Scope {
                 self.view.clamp(self.info.len, self.cfg.n);
                 self.navigator(ui);
                 let missing = self.tracks(ui, gpu, ui.available_height());
+                if self.info.s3 {
+                    let now = ui.input(|i| i.time);
+                    if self.view != self.last_view {
+                        self.last_view = self.view;
+                        self.backend.cancel();
+                        self.resume_at = now + 0.1;
+                    }
+                    if now < self.resume_at {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_secs_f64(
+                                self.resume_at - now,
+                            ));
+                        return;
+                    }
+                }
                 if !self.backend.busy && self.issue.is_none() {
                     let probe = self.probe();
                     let psd = self.pending_psd();

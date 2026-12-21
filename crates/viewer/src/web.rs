@@ -23,54 +23,142 @@ pub fn analyze(bytes: &[u8], files: js_sys::Array) -> Vec<u8> {
     postcard::to_allocvec(&response).unwrap()
 }
 
-pub(super) fn open(path: &str) -> anyhow::Result<Arc<Session>> {
-    Session::resolve(Path::new(path), None, |path| {
-        FILES.with(|files| {
-            files
-                .borrow()
-                .iter()
-                .find(|file| Path::new(&file.name()) == path)
-                .cloned()
-                .map(Input::browser)
-                .ok_or_else(|| anyhow::anyhow!("Include {} in your file selection", path.display()))
-        })
+fn lookup(path: &Path) -> Option<Input> {
+    FILES.with(|files| {
+        files
+            .borrow()
+            .iter()
+            .find(|f| Path::new(&f.name()) == path)
+            .cloned()
+            .map(Input::browser)
     })
 }
 
-fn input() -> HtmlInputElement {
+pub(super) fn open(path: &str) -> anyhow::Result<Arc<Session>> {
+    Session::resolve(Path::new(path), |p| {
+        lookup(p).ok_or_else(|| anyhow::anyhow!("Include {}", p.display()))
+    })
+}
+
+pub(super) fn missing(path: &str) -> Vec<String> {
+    sigmund_core::recording::missing_files(Path::new(path), lookup)
+}
+
+fn input(id: &str) -> HtmlInputElement {
     web_sys::window()
         .unwrap()
         .document()
         .unwrap()
-        .get_element_by_id("files")
+        .get_element_by_id(id)
         .unwrap()
         .unchecked_into()
 }
 
-pub fn pick_file() {
-    input().click();
+// Only user-selected File handles live here. Workers receive handles for one
+// directory at a time, so duplicate basenames across folders stay separate.
+#[derive(Clone, Default)]
+pub struct LocalFiles {
+    pub name: String,
+    dirs: std::rc::Rc<std::collections::BTreeMap<String, Vec<web_sys::File>>>,
+    adding: bool,
 }
 
-pub fn selected_files() -> Option<String> {
-    let files = input().files()?;
-    if files.length() == 0 {
-        return None;
+impl LocalFiles {
+    pub fn same_selection(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.dirs, &other.dirs)
     }
-    let mut selected = Vec::new();
-    for i in 0..files.length() {
-        selected.push(files.get(i)?);
+
+    pub fn pick(&mut self, folder: bool, adding: bool) {
+        self.adding = adding;
+        input(if folder { "folder" } else { "files" }).click();
     }
-    selected.sort_by_key(|file| {
-        match Path::new(&file.name()).extension().and_then(|s| s.to_str()) {
-            Some("sigmf-collection") => 0,
-            Some("sigmf-meta") => 1,
-            _ => 2,
+
+    pub fn selected(&mut self, current: &str) -> Option<(bool, bool)> {
+        for id in ["files", "folder"] {
+            let picker = input(id);
+            let files = picker.files()?;
+            if files.length() == 0 {
+                continue;
+            }
+            let folder = id == "folder";
+            let adding = self.adding && !folder;
+            self.adding = false;
+            if !adding {
+                self.dirs = Default::default();
+                self.name = "Selected files".into();
+            }
+            for i in 0..files.length() {
+                let f = files.get(i)?;
+                let path = if folder {
+                    let rel = js_sys::Reflect::get(&f, &"webkitRelativePath".into())
+                        .ok()?
+                        .as_string()?;
+                    let (base, rest) = rel.split_once('/')?;
+                    self.name = base.to_owned();
+                    rest.rsplit_once('/').map_or("", |p| p.0).to_owned()
+                } else if adding {
+                    current.to_owned()
+                } else {
+                    String::new()
+                };
+                let group = std::rc::Rc::make_mut(&mut self.dirs)
+                    .entry(path)
+                    .or_default();
+                if adding {
+                    group.retain(|old| old.name() != f.name());
+                }
+                group.push(f);
+            }
+            picker.set_value("");
+            return Some((folder, adding));
         }
-    });
-    let name = selected[0].name();
-    FILES.with(|f| *f.borrow_mut() = selected);
-    input().set_value("");
-    Some(name)
+        None
+    }
+
+    pub fn list(&self, path: &str) -> Page {
+        let prefix = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{path}/")
+        };
+        let dirs = self
+            .dirs
+            .keys()
+            .filter_map(|key| {
+                let rest = key.strip_prefix(&prefix)?;
+                (!rest.is_empty()).then(|| rest.split('/').next().unwrap())
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut entries = dirs
+            .into_iter()
+            .map(|name| Entry {
+                name: name.into(),
+                directory: true,
+            })
+            .collect::<Vec<_>>();
+        if let Some(files) = self.dirs.get(path) {
+            entries.extend(
+                files
+                    .iter()
+                    .map(|f| f.name())
+                    .filter(|s| {
+                        sigmund_core::recording::is_sigmf(Path::new(s)) || s.ends_with(".sigmf")
+                    })
+                    .map(|name| Entry {
+                        name,
+                        directory: false,
+                    }),
+            );
+        }
+        Page {
+            entries,
+            next: None,
+        }
+    }
+
+    pub fn use_folder(&self, path: &str) {
+        FILES.with(|f| *f.borrow_mut() = self.dirs.get(path).cloned().unwrap_or_default());
+    }
 }
 
 pub struct Transport {
@@ -82,7 +170,7 @@ pub struct Transport {
 impl Transport {
     pub(super) fn new(
         ctx: Context,
-        url: String,
+        server: bool,
         replies: Sender<Response>,
     ) -> Result<Self, String> {
         let options = WorkerOptions::new();
@@ -109,13 +197,17 @@ impl Transport {
         worker.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
         worker.set_onerror(Some(onerror.as_ref().unchecked_ref()));
         worker
-            .post_message(&url.into())
+            .post_message(&server.into())
             .map_err(|_| "Cannot initialize worker")?;
         Ok(Self {
             worker,
             _onmessage: onmessage,
             _onerror: onerror,
         })
+    }
+
+    pub(super) fn cancel(&self) {
+        let _ = self.worker.post_message(&JsValue::NULL);
     }
 
     pub(super) fn send(&self, request: Request) -> Result<(), String> {

@@ -1,9 +1,10 @@
 // Run from the workspace, but launch the server with no dist/ in its working directory.
 import assert from 'node:assert/strict';
-import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync, mkdirSync } from 'node:fs';
+import { spawn, execFile, execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 
@@ -21,7 +22,7 @@ writeFileSync(path, JSON.stringify({
 writeFileSync(join(dir, 'tone.sigmf-data'), Buffer.alloc(65536, Buffer.from([64,0,0,64,192,0,0,192])));
 
 async function check(args, test) {
-  const server = spawn(resolve(process.argv[2]), ['--recordings',dir,'--bind','127.0.0.1:0',...args],
+  const server = spawn(resolve(process.argv[2]), ['--bind','127.0.0.1:0',...args],
     {cwd:dir, stdio:['ignore','pipe','inherit']});
   const exit = once(server, 'exit');
   const lines = createInterface({input:server.stdout});
@@ -38,7 +39,7 @@ async function check(args, test) {
 }
 
 try {
-  await check([], async url => {
+  await check(['--library','Lab='+dir], async url => {
     for (const [name, mime] of [['index.html','text/html'],['worker.js','text/javascript'],
         ['sigmund.js','text/javascript'],['sigmund_bg.wasm','application/wasm']]) {
       const res = await fetch(url + '/' + (name === 'index.html' ? '' : name));
@@ -47,15 +48,24 @@ try {
       assert.deepEqual(Buffer.from(await res.arrayBuffer()), readFileSync(join('dist',name)));
     }
     assert.equal((await fetch(url + '/tone.sigmf-data')).status, 404);
-    execFileSync('cargo',['test','--locked','-p','sigmund','desktop_matches_server','--','--ignored'],
-      {stdio:'inherit', env:{...process.env, SIGMUND_SERVER:url, SIGMUND_TEST_PATH:path}});
+    execFileSync('cargo',['test','--locked','-p','sigmund-server','desktop_matches_server','--','--ignored'],
+      {stdio:'inherit', env:{...process.env, SIGMUND_TEST_URL:url, SIGMUND_TEST_PATH:path}});
   });
-  const override = join(dir, 'override');
-  mkdirSync(override);
-  writeFileSync(join(override, 'index.html'), 'custom viewer');
-  await check(['--web', override], async url => {
-    assert.equal(await (await fetch(url)).text(), 'custom viewer');
-  });
+  if (process.argv.includes('--browser')) {
+    await check([], async url => {
+      await promisify(execFile)(process.execPath,['scripts/browser.mjs'],
+        {env:{...process.env,SIGMUND_TEST_URL:url}});
+    });
+  }
+  const override = mkdtempSync(join(tmpdir(),'sigmund-web-'));
+  try {
+    writeFileSync(join(override, 'index.html'), 'custom viewer');
+    await check(['--web', override], async url => {
+      assert.equal(await (await fetch(url)).text(), 'custom viewer');
+    });
+  } finally {
+    rmSync(override,{recursive:true,force:true});
+  }
 } finally {
   rmSync(dir, {recursive:true, force:true});
 }

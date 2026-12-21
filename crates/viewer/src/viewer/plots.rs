@@ -80,6 +80,7 @@ impl Scope {
         let count = self.visible.len();
         let h = (height / count as f32 - ui.spacing().item_spacing.y).max(12.);
         let mut missing = None;
+        let mut preview = None;
         for channel in self.visible.clone() {
             let (r, response) =
                 ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
@@ -146,6 +147,34 @@ impl Scope {
             let first_bin = ((view.low + 0.5) * self.cfg.n as f64).round() as usize;
             let mut start = view.start as u64 / span * span;
             let end = (view.start + view.span).min(self.info.channels[channel].len as f64);
+            // One coarse tile covers the whole visible interval. Draw it behind
+            // precise tiles, prioritizing a first look at every visible channel.
+            let coarse = self.step(WIDTH as f32);
+            if self.info.s3
+                && step > 8 * (self.cfg.n / self.cfg.overlap) as u64
+                && coarse > step
+                && view.start < end
+            {
+                let tile = Tile {
+                    channel,
+                    start: view.start as u64,
+                    step: coarse,
+                    cfg: self.cfg,
+                    first_bin,
+                    bins,
+                };
+                let area = Rect::from_min_max(rect.min, pos2(x(end), rect.bottom()));
+                let fraction = ((end - view.start) / (coarse as f64 * WIDTH as f64)) as f32;
+                if !gpu.paint(
+                    &p,
+                    tile,
+                    area,
+                    [0., fraction, self.floor, self.ceiling - self.floor],
+                ) && (active || preview.is_none())
+                {
+                    preview = Some(tile);
+                }
+            }
             while (start as f64) < end {
                 let tile = Tile {
                     channel,
@@ -224,7 +253,7 @@ impl Scope {
                 );
             }
         }
-        missing
+        preview.or(missing)
     }
 
     fn interact(&mut self, response: &eframe::egui::Response, r: Rect, channel: usize) {
@@ -401,6 +430,9 @@ impl Scope {
         }
         if self.mode == psd::MODE && width < INLINE_CAPTION {
             self.psd_caption(ui);
+        }
+        if self.mode == psd::MODE && self.transfer_controls(ui) {
+            return;
         }
         let (r, response) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let p = ui.painter_at(r);

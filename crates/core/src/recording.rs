@@ -10,14 +10,6 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Clone, Debug)]
-pub struct Raw {
-    pub datatype: String,
-    pub rate: f64,
-    pub center: f64,
-    pub lanes: usize,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct Format {
     pub width: usize,
@@ -104,6 +96,33 @@ pub struct Segment {
     pub index: u64,
 }
 impl Source {
+    pub fn frame_size(&self) -> usize {
+        self.fmt.width * 2 * self.lanes
+    }
+
+    pub fn remote(&self) -> bool {
+        matches!(&self.data, Data::File(f) if f.remote())
+    }
+
+    // Warm independent FFT windows together, clipping each at its capture.
+    pub(crate) fn prepare(&self, times: impl Iterator<Item = u64>, n: usize) -> Result<()> {
+        if let Data::File(file) = &self.data
+            && file.remote()
+        {
+            let stride = self.frame_size() as u64;
+            let ranges = times
+                .map(|t| {
+                    let (i, seg) = self.segment(t);
+                    let lo = t.saturating_sub(n as u64 / 2).max(seg.start);
+                    let hi = (t + n as u64 / 2).min(self.end(i));
+                    lo * stride..hi * stride
+                })
+                .collect::<Vec<_>>();
+            file.prepare(&ranges)?;
+        }
+        Ok(())
+    }
+
     pub fn segment(&self, t: u64) -> (usize, &Segment) {
         let i = self
             .captures
@@ -146,7 +165,7 @@ impl Source {
                 for base in (0..n).step_by(step) {
                     let block = &mut bytes[..step.min(n - base) * stride];
                     file.read_exact_at(block, (lo as u64 + base as u64) * stride as u64)
-                        .context("Recording changed or read failed")?;
+                        .map_err(|e| anyhow::anyhow!("Recording read failed. {e}"))?;
                     for (&lane, v) in lanes.iter().zip(&mut out) {
                         let start = lane * self.fmt.width * 2;
                         for (dst, b) in v[dest + base..].iter_mut().zip(block.chunks_exact(stride))
@@ -179,7 +198,7 @@ fn extensions(list: Option<&[ExtensionDeclaration]>) -> Result<()> {
 }
 fn sibling(parent: &Path, name: &str) -> Result<PathBuf> {
     ensure!(
-        Path::new(name).file_name().is_some_and(|n| n == name),
+        !name.contains(['/', '\\', ':']) && Path::new(name).file_name().is_some_and(|n| n == name),
         "Invalid recording basename {name}"
     );
     Ok(parent.join(name))
@@ -187,20 +206,59 @@ fn sibling(parent: &Path, name: &str) -> Result<PathBuf> {
 pub fn is_sigmf(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|x| x.to_str()),
-        Some("sigmf-meta" | "sigmf-data" | "sigmf-collection" | "sigmf")
+        Some("sigmf-meta" | "sigmf-data" | "sigmf-collection")
     )
 }
+/// Report the companions we can identify from an incomplete browser selection.
+pub fn missing_files(path: &Path, get: impl Fn(&Path) -> Option<Input>) -> Vec<String> {
+    let mut missing = Vec::new();
+    let mut metadata = Vec::new();
+    match path.extension().and_then(|s| s.to_str()) {
+        Some("sigmf-collection") => {
+            if let Some(collection) = get(path)
+                .and_then(|f| f.metadata_bytes().ok())
+                .and_then(|b| Collection::from_slice(&b).ok())
+            {
+                for r in collection.collection.streams.into_iter().take(64) {
+                    if let Ok(p) = sibling(Path::new(""), r.get_name()) {
+                        metadata.push(p.with_added_extension("sigmf-meta"));
+                    }
+                }
+            }
+        }
+        Some("sigmf-meta" | "sigmf-data") => metadata.push(path.with_extension("sigmf-meta")),
+        _ => {}
+    }
+    for p in metadata {
+        let Some(f) = get(&p) else {
+            missing.push(p.display().to_string());
+            continue;
+        };
+        if let Some(m) = f
+            .metadata_bytes()
+            .ok()
+            .and_then(|b| Metadata::from_slice(&b).ok())
+        {
+            let data = m
+                .global()
+                .dataset
+                .clone()
+                .unwrap_or_else(|| p.with_extension("sigmf-data").display().to_string());
+            if sibling(Path::new(""), &data).is_ok() && get(Path::new(&data)).is_none() {
+                missing.push(data);
+            }
+        }
+    }
+    missing
+}
+
 impl Session {
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn open(p: &Path, raw: Option<Raw>) -> Result<Arc<Self>> {
-        Self::resolve(p, raw, Input::disk)
+    pub fn open(p: &Path) -> Result<Arc<Self>> {
+        Self::resolve(p, Input::disk)
     }
 
-    pub fn resolve(
-        p: &Path,
-        raw: Option<Raw>,
-        open: impl Fn(&Path) -> Result<Input>,
-    ) -> Result<Arc<Self>> {
+    pub fn resolve(p: &Path, open: impl Fn(&Path) -> Result<Input>) -> Result<Arc<Self>> {
         let mut sources = Vec::new();
         let mut digest = Sha256::new();
         digest.update(b"sigmund-overview-v1");
@@ -224,114 +282,104 @@ impl Session {
             }
             Some("sigmf") => bail!("Extract the SigMF archive first"),
             Some("sigmf-data" | "sigmf-meta") => files.push((p.with_extension("sigmf-meta"), None)),
-            _ => {
-                ensure!(raw.is_some(), "Specify raw I/Q parameters");
-                files.push((p.to_owned(), None))
-            }
+            _ => bail!("Choose SigMF metadata, data or a collection"),
         }
+        ensure!(files.len() <= 64, "Too many collection members");
         let mut rate = None;
         let mut channels = Vec::new();
         for (path, hash) in files {
-            let (data, desc, meta) = if let Some(r) = &raw {
-                digest.update(format!("{r:?}"));
-                (path.clone(), r.clone(), None)
-            } else {
-                let bytes = open(&path)?.metadata_bytes()?;
-                if let Some(hash) = hash {
-                    ensure!(
-                        format!("{:x}", Sha512::digest(&bytes)).eq_ignore_ascii_case(&hash),
-                        "Metadata hash mismatch for {}",
-                        path.display()
-                    )
-                }
-                digest.update(&bytes);
-                let m = Metadata::from_slice(&bytes)?;
-                let g = m.global();
-                extensions(g.extensions.as_deref())?;
-                ensure!(g.metadata_only != Some(true), "Metadata-only recording");
+            let bytes = open(&path)?.metadata_bytes()?;
+            if let Some(hash) = hash {
                 ensure!(
-                    g.trailing_bytes.unwrap_or(0) == 0
-                        && m.captures()
-                            .iter()
-                            .all(|c| c.header_bytes.unwrap_or(0) == 0),
-                    "Embedded headers or trailing bytes are unsupported"
-                );
-                let data = match &g.dataset {
-                    Some(n) => sibling(path.parent().unwrap(), n)?,
-                    None => path.with_extension("sigmf-data"),
-                };
-                let r = Raw {
-                    datatype: g.datatype.as_str().into(),
-                    rate: g.sample_rate.context("Missing core:sample_rate")?,
-                    center: 0.,
-                    lanes: g.num_channels.unwrap_or(1) as usize,
-                };
-                (data, r, Some(m))
-            };
+                    format!("{:x}", Sha512::digest(&bytes)).eq_ignore_ascii_case(&hash),
+                    "Metadata hash mismatch for {}",
+                    path.display()
+                )
+            }
+            digest.update(&bytes);
+            let m = Metadata::from_slice(&bytes)?;
+            let g = m.global();
+            extensions(g.extensions.as_deref())?;
+            ensure!(g.metadata_only != Some(true), "Metadata-only recording");
             ensure!(
-                desc.rate.is_finite() && desc.rate > 0. && desc.center.is_finite(),
-                "Invalid sample rate or frequency"
+                g.trailing_bytes.unwrap_or(0) == 0
+                    && m.captures()
+                        .iter()
+                        .all(|c| c.header_bytes.unwrap_or(0) == 0),
+                "Embedded headers or trailing bytes are unsupported"
+            );
+            let data = match &g.dataset {
+                Some(n) => sibling(path.parent().unwrap(), n)?,
+                None => path.with_extension("sigmf-data"),
+            };
+            if p.extension().is_some_and(|ext| ext == "sigmf-data") {
+                ensure!(data == p, "Metadata references a different dataset");
+            }
+            let sample_rate = g.sample_rate.context("Missing core:sample_rate")?;
+            ensure!(
+                sample_rate.is_finite() && sample_rate > 0.,
+                "Invalid sample rate"
             );
             ensure!(
-                *rate.get_or_insert(desc.rate) == desc.rate,
+                *rate.get_or_insert(sample_rate) == sample_rate,
                 "Different sample rates cannot share a timeline"
             );
+            let lanes = g.num_channels.unwrap_or(1) as usize;
             ensure!(
-                desc.lanes > 0 && desc.lanes <= 64 - channels.len(),
+                lanes > 0 && lanes <= 64 - channels.len(),
                 "Choose between 1 and 64 channels in total"
             );
-            let fmt = Format::parse(&desc.datatype)?;
+            let datatype = g.datatype.as_str().to_string();
+            let fmt = Format::parse(&datatype)?;
             let file = open(&data)?;
             digest.update(&file.identity);
-            let stride = (fmt.width * 2 * desc.lanes) as u64;
+            let stride = (fmt.width * 2 * lanes) as u64;
             let len = file.size / stride;
             ensure!(
                 len > 0 && file.size % stride == 0,
                 "Empty recording or truncated I/Q frame"
             );
-            let offset = meta.as_ref().and_then(|m| m.global().offset).unwrap_or(0);
+            let offset = g.offset.unwrap_or(0);
             offset.checked_add(len).context("Sample index overflow")?;
             let mut captures = vec![];
-            if let Some(m) = &meta {
-                for cap in m.captures() {
-                    let start = cap
-                        .sample_start
-                        .checked_sub(offset)
-                        .context("Capture before core:offset")?;
-                    ensure!(
-                        start < len && captures.last().is_none_or(|s: &Segment| s.start < start),
-                        "Invalid capture boundaries"
-                    );
-                    captures.push(Segment {
-                        start,
-                        freq: cap.frequency,
-                        utc: cap.datetime.clone(),
-                        index: cap.global_index.unwrap_or(cap.sample_start),
-                    });
-                }
+            for cap in m.captures() {
+                let start = cap
+                    .sample_start
+                    .checked_sub(offset)
+                    .context("Capture before core:offset")?;
+                ensure!(
+                    start < len && captures.last().is_none_or(|s: &Segment| s.start < start),
+                    "Invalid capture boundaries"
+                );
+                captures.push(Segment {
+                    start,
+                    freq: cap.frequency,
+                    utc: cap.datetime.clone(),
+                    index: cap.global_index.unwrap_or(cap.sample_start),
+                });
             }
             if captures.first().is_none_or(|s| s.start > 0) {
                 captures.insert(
                     0,
                     Segment {
                         start: 0,
-                        freq: raw.as_ref().map(|r| r.center),
+                        freq: None,
                         utc: None,
                         index: offset,
                     },
                 );
             }
-            channels.extend((0..desc.lanes).map(|lane| (sources.len(), lane)));
+            channels.extend((0..lanes).map(|lane| (sources.len(), lane)));
             sources.push(Source {
                 data: Data::File(file),
                 fmt,
-                lanes: desc.lanes,
+                lanes,
                 len,
                 name: path.file_stem().unwrap().to_string_lossy().into(),
-                datatype: desc.datatype,
+                datatype,
                 offset,
                 captures,
-                meta,
+                meta: Some(m),
             });
         }
         let len = sources.iter().map(|s| s.len).max().unwrap();
@@ -412,7 +460,7 @@ impl Session {
             fmt: Format::parse("cf32_le").unwrap(),
             lanes: 8,
             len: len as u64,
-            name: "Array demo".into(),
+            name: "Array Demo".into(),
             datatype: "cf32_le".into(),
             offset: 0,
             captures: vec![Segment {
