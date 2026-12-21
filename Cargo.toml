@@ -6,6 +6,15 @@ members = ["crates/core", "server"]
 default-members = [".", "crates/core", "server"]
 resolver = "3"
 
+[workspace.metadata.release]
+shared-version = true
+consolidate-commits = true
+publish = false
+push = true
+tag-name = "v{{version}}"
+tag-message = "Sigmund v{{version}}"
+pre-release-commit-message = "Release Sigmund v{{version}}"
+
 [workspace.dependencies]
 sigmund-core = { path = "crates/core" }
 anyhow = "1"
@@ -17,6 +26,9 @@ name = "sigmund"
 version.workspace = true
 edition = "2024"
 default-run = "sigmund"
+
+[package.metadata.release]
+pre-release-hook = ["node", "scripts/release.mjs"]
 
 [dependencies]
 sigmund-core.workspace = true

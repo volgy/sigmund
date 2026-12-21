@@ -6,6 +6,11 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      publish_image:
+        description: Publish a development image tagged dev-<commit>
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,15 +20,15 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
+      kind: ${{ steps.version.outputs.kind }}
+      image: ${{ steps.version.outputs.image }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: node --test scripts/release-policy.test.mjs
       - id: version
-        run: |
-          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="sigmund").version')
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            [[ "$GITHUB_REF_NAME" == "v$version" && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+        run: node scripts/release.mjs --ci
       - run: cargo fmt --all -- --check
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo clippy --locked -p sigmund --target wasm32-unknown-unknown -- -D warnings
@@ -57,6 +62,11 @@ jobs:
       PACKAGE: sigmund-${{ needs.web.outputs.version }}-${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - if: needs.web.outputs.kind != 'development'
+        shell: bash
+        run: echo "SIGMUND_RELEASE_TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           name: viewer
@@ -110,20 +120,14 @@ jobs:
           path: ${{ env.PACKAGE }}.*
           if-no-files-found: error
 
-  draft:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: native
-    runs-on: ubuntu-24.04
+  publish:
+    needs: [web, native]
+    if: needs.web.outputs.kind != 'development' || (github.event_name == 'workflow_dispatch' && inputs.publish_image)
     permissions:
       contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: package-*
-          merge-multiple: true
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          sha256sum *.zip *.tar.gz > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --draft --generate-notes --title "Sigmund $GITHUB_REF_NAME" *.zip *.tar.gz SHA256SUMS
+      packages: write
+    uses: ./.github/workflows/release.yml
+    with:
+      version: ${{ needs.web.outputs.version }}
+      kind: ${{ needs.web.outputs.kind }}
+      image: ${{ needs.web.outputs.image }}

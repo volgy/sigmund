@@ -6,7 +6,7 @@
 <p align="center"><em>Psychoanalysis for signals.</em></p>
 <p align="center">
   <a href="https://github.com/volgy/sigmund/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/volgy/sigmund/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="Build and test on main"></a>
-  <a href="https://github.com/volgy/sigmund/actions/workflows/release.yml"><img src="https://github.com/volgy/sigmund/actions/workflows/release.yml/badge.svg?event=release" alt="Publish server image"></a>
+  <a href="https://github.com/volgy/sigmund/releases/latest"><img src="https://img.shields.io/github/v/release/volgy/sigmund" alt="Latest stable release"></a>
 </p>
 
 Sigmund is a Rust viewer for recorded complex I/Q. The native desktop and WebAssembly builds share an egui interface, a wgpu renderer and the same signal processing code.
@@ -67,7 +67,9 @@ The default bind address is `127.0.0.1:8080`. Use `--bind` to change it. Develop
 
 ## Release process
 
-Pull requests and pushes to main test all four native targets and build the web viewer once. Use **Actions → Build and test → Run workflow** to rehearse packaging without publishing. See [the release checklist](RELEASING.md).
+Pull requests and pushes to main test all four native targets and build the web viewer once. Use **Actions → Build and test → Run workflow** on any branch for development packages and an optional Docker image. Version tags publish automatically. Stable releases require main. Alpha, beta and release candidates can come from any branch. See [the release guide](RELEASING.md).
+
+Click the **sigmund** logo to view or copy build information. With a remote recording open, the dialog also shows the server build. On the command line use `sigmund-server --version`.
 
 ## Adjust the workspace
 

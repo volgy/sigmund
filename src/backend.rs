@@ -63,6 +63,7 @@ fn remote(agent: &ureq::Agent, url: &str, request: Request) -> anyhow::Result<Re
 
 fn local(session: &mut Option<Arc<Session>>, request: Request) -> anyhow::Result<Reply> {
     match request {
+        Request::BuildInfo => Ok(Reply::BuildInfo(sigmund_core::BUILD.into())),
         Request::Open(path) => {
             let s = if path.is_empty() {
                 Session::demo()
@@ -132,6 +133,10 @@ mod tests {
         let url = std::env::var("SIGMUND_SERVER")?;
         let path = std::env::var("SIGMUND_TEST_PATH")?;
         let agent = ureq::Agent::new();
+        let Reply::BuildInfo(build) = remote(&agent, &url, Request::BuildInfo)? else {
+            panic!("Missing server build information")
+        };
+        assert_eq!(build.lines().next(), Some(sigmund_core::VERSION));
         let mut session = None;
         let Reply::Opened(info) = local(&mut session, Request::Open(path))? else {
             panic!()

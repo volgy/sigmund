@@ -7,6 +7,11 @@ import { join, resolve } from 'node:path';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 
+const build = execFileSync(resolve(process.argv[2]), ['--version'], {encoding:'utf8'});
+assert.match(build, /^sigmund-server \S+/);
+if (process.env.SIGMUND_RELEASE_TAG) {
+  assert.equal(build.split(/\r?\n/)[0], 'sigmund-server ' + process.env.SIGMUND_RELEASE_TAG.slice(1));
+}
 const dir = mkdtempSync(join(tmpdir(), 'sigmund test '));
 const path = join(dir, 'tone.sigmf-meta');
 writeFileSync(path, JSON.stringify({

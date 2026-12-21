@@ -1,53 +1,90 @@
-name: Publish server image
+name: Publish packages
 
 on:
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      kind:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      image:
+        type: string
+        required: true
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
 
 jobs:
   image:
-    if: "!github.event.release.prerelease"
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
-      - name: Verify and unpack published Linux binaries
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-linux-*
+          merge-multiple: true
+      - name: Prepare tested server binaries and image tags
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          VERSION: ${{ inputs.version }}
+          KIND: ${{ inputs.kind }}
+          TAG: ${{ inputs.image }}
         run: |
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          gh release download "$TAG" -p SHA256SUMS -p 'sigmund-*-linux-*.tar.gz'
-          for arch in amd64 arm64; do
-            platform=$arch
-            if [[ "$arch" == amd64 ]]; then platform=x86_64; fi
-            archive="sigmund-${TAG#v}-linux-$platform.tar.gz"
-            grep -Fx "$(sha256sum "$archive")" SHA256SUMS
-            mkdir -p "image/$arch"
-            tar -xzf "$archive" -C "image/$arch" sigmund-server
-          done
-          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          mkdir -p image/{amd64,arm64}
+          tar -xzf "sigmund-$VERSION-linux-x86_64.tar.gz" -C image/amd64 sigmund-server
+          tar -xzf "sigmund-$VERSION-linux-arm64.tar.gz" -C image/arm64 sigmund-server
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags="$repo:$TAG"
+          if [[ "$KIND" == stable ]]; then
+            tags="$tags,$repo:${VERSION%.*},$repo:latest"
+          fi
+          echo "TAGS=$tags" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - uses: docker/metadata-action@v5
-        id: meta
-        with:
-          images: ${{ env.IMAGE }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
       - uses: docker/build-push-action@v6
         with:
           context: image
           file: Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          tags: ${{ env.TAGS }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ inputs.version }}
+
+  release:
+    needs: image
+    if: inputs.kind != 'development'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          merge-multiple: true
+      - name: Publish archives and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KIND: ${{ inputs.kind }}
+        run: |
+          sha256sum *.zip *.tar.gz > SHA256SUMS
+          flags=()
+          if [[ "$KIND" == prerelease ]]; then flags+=(--prerelease --latest=false); fi
+          tag=$GITHUB_REF_NAME
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --verify-tag --draft --generate-notes --title "Sigmund $tag" "${flags[@]}"
+          fi
+          if [[ $(gh release view "$tag" --json isDraft --jq .isDraft) == true ]]; then
+            gh release upload "$tag" --clobber *.zip *.tar.gz SHA256SUMS
+            gh release edit "$tag" --draft=false "${flags[@]}"
+          fi

@@ -49,6 +49,7 @@ pub enum Request {
     Catalog,
     Open(String),
     Analyze { name: String, key: String, job: Job },
+    BuildInfo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -87,6 +88,7 @@ pub enum Reply {
         traces: [Vec<f32>; 5],
     },
     Psd(PsdBatch),
+    BuildInfo(String),
 }
 
 pub type Response = Result<Reply, String>;

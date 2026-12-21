@@ -17,6 +17,7 @@ const PANEL: Color32 = Color32::from_rgb(20, 28, 37);
 const PAPER: Color32 = Color32::from_rgb(227, 236, 242);
 
 pub struct Viewer {
+    about: Option<About>,
     library: Library,
     gpu: Spectrogram,
     scope: Option<Scope>,
@@ -109,14 +110,68 @@ impl Viewer {
         controls::theme(ctx);
         Self {
             library: Library::new(ctx),
+            about: None,
             gpu: Spectrogram::new(cc.wgpu_render_state.as_ref().unwrap()),
             scope: None,
         }
     }
 }
 
-fn brand(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(33., 32.), Sense::hover());
+struct About {
+    pending: Option<Backend>,
+    server: Option<String>,
+}
+
+impl About {
+    fn new(ctx: &Context, scope: Option<&Scope>) -> Self {
+        let mut about = Self {
+            pending: None,
+            server: None,
+        };
+        if let Some(url) = scope.map(|s| &s.backend.url).filter(|url| !url.is_empty()) {
+            match Backend::new(ctx, url).and_then(|mut b| {
+                b.request(Request::BuildInfo)?;
+                Ok(b)
+            }) {
+                Ok(b) => about.pending = Some(b),
+                Err(_) => about.server = Some("Unavailable".into()),
+            }
+        }
+        about
+    }
+
+    fn show(&mut self, ctx: &Context) -> bool {
+        if let Some(reply) = self.pending.as_mut().and_then(Backend::poll) {
+            self.pending = None;
+            self.server = Some(match reply {
+                Ok(Reply::BuildInfo(info)) => info,
+                _ => "Unavailable".into(),
+            });
+        }
+        let mut open = true;
+        Window::new("About Sigmund")
+            .open(&mut open)
+            .default_width(460.)
+            .collapsible(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                let mut text = format!("Sigmund {}", sigmund_core::BUILD);
+                if let Some(info) = &self.server {
+                    text.push_str(&format!("\n\nServer {info}"));
+                }
+                ui.monospace(&text);
+                if self.pending.is_some() {
+                    ui.spinner();
+                } else if ui.button("Copy build information").clicked() {
+                    ctx.copy_text(text);
+                }
+            });
+        open
+    }
+}
+
+fn brand(ui: &mut Ui) -> bool {
+    let (r, logo) = ui.allocate_exact_size(vec2(33., 32.), Sense::click());
     let p = ui.painter();
     let at = |x, y| r.min + vec2(x, y);
     let wave = (0..=24)
@@ -131,7 +186,10 @@ fn brand(ui: &mut Ui) {
         p.line_segment([at(x, 20.), at(x, 26.)], Stroke::new(3., GOLD));
     }
     p.circle_filled(at(22., 6.), 2.6, GOLD);
-    ui.label(RichText::new("sigmund").size(22.).strong().color(PAPER));
+    let name = ui.add(
+        Label::new(RichText::new("sigmund").size(22.).strong().color(PAPER)).sense(Sense::click()),
+    );
+    (logo | name).on_hover_text("About Sigmund").clicked()
 }
 
 impl eframe::App for Viewer {
@@ -141,7 +199,7 @@ impl eframe::App for Viewer {
             self.gpu.clear();
             self.scope = Some(Scope::new(info, backend));
         }
-        if !self.library.visible && ctx.input(|i| i.key_pressed(Key::O)) {
+        if self.about.is_none() && !self.library.visible && ctx.input(|i| i.key_pressed(Key::O)) {
             self.library.show(&ctx);
         }
         Panel::top("header")
@@ -152,7 +210,9 @@ impl eframe::App for Viewer {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    brand(ui);
+                    if brand(ui) {
+                        self.about = Some(About::new(&ctx, self.scope.as_ref()));
+                    }
                     ui.add_space(10.);
                     if action(ui, Icon::Open, "Open…", false).clicked() {
                         self.library.show(&ctx);
@@ -180,7 +240,7 @@ impl eframe::App for Viewer {
                 });
             });
         if let Some(s) = &mut self.scope {
-            if !self.library.visible {
+            if !self.library.visible && self.about.is_none() {
                 s.keys(&ctx);
             }
             s.update(&mut self.gpu);
@@ -199,6 +259,11 @@ impl eframe::App for Viewer {
                 });
         }
         self.library.dialog(&ctx);
+        if let Some(about) = &mut self.about
+            && (!about.show(&ctx) || ctx.input(|i| i.key_pressed(Key::Escape)))
+        {
+            self.about = None;
+        }
     }
 }
 

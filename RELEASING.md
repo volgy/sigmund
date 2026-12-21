@@ -1,10 +1,50 @@
 # Releasing Sigmund
 
-1. Update `workspace.package.version` in Cargo.toml, run `cargo check --workspace` and commit the updated Cargo.toml and Cargo.lock. The desktop, core and server share this version.
-2. Run **Build and test** manually on the candidate branch to inspect the four packages. Check desktop startup and rendering on each platform. CI tests the browser, server and desktop analysis path, but does not exercise native GPU windows.
-3. From the reviewed commit, push an annotated tag matching the workspace version. For example, for version 0.3.0 run `git tag -a v0.3.0 -m "Sigmund 0.3.0"` and `git push origin v0.3.0`. Only stable vMAJOR.MINOR.PATCH tags are supported.
-4. Review the draft on GitHub. Check the generated notes, the two ZIPs, the two tarballs and SHA256SUMS. Download all five files into one directory and run `sha256sum -c SHA256SUMS` (macOS uses `shasum -a 256 -c SHA256SUMS`).
-5. Publish the draft as a stable release. **Publish server image** verifies the Linux archives and pushes their server binaries to GHCR as one multi-platform image with version, major.minor and latest tags. Publish versions in ascending order because the moving tags are updated on each publication.
-6. Verify the image with `docker buildx imagetools inspect ghcr.io/volgy/sigmund:latest`. On first publication, check package visibility and Actions write access in GitHub Packages. For public downloads the package must be public.
+All three crates inherit `workspace.package.version` from Cargo.toml. The tag must match it exactly, including any pre-release suffix. Tagged releases publish automatically after the platform checks pass.
 
-The Dockerfile takes a directory containing `amd64/sigmund-server` and `arm64/sigmund-server` as its build context. For a local single-architecture build, copy the corresponding Linux executable under the matching architecture directory in `target/image/`, then run `docker build -f Dockerfile -t sigmund:local target/image`.
+| Trigger | Allowed source | GitHub output | GHCR tags |
+|---|---|---|---|
+| Manual run | Any branch | Downloadable workflow artifacts | Optional `dev-<8-digit SHA>` |
+| `v0.3.0-alpha.1`, `v0.3.0-beta.1`, `v0.3.0-rc.1` | Any branch | Pre-release | Exact version without the v |
+| `v0.3.0` | Current tip of main | Stable release | `0.3.0`, `0.3`, `latest` |
+
+## Development builds
+
+In **Actions → Build and test → Run workflow**, select the branch. Leave the image checkbox clear for packages only. Alternatively, run one of these commands with GitHub CLI.
+
+```sh
+gh workflow run ci.yml --ref feature/example
+gh workflow run ci.yml --ref main -f publish_image=true
+```
+
+Download the packages under **Artifacts** on the run page. Manual runs leave the version and Git tags unchanged. The workflow must be present on the default branch for manual dispatch.
+
+Click the Sigmund logo or run `sigmund-server --version` to identify a build. A local checkout shows the version with a development suffix and commit ID. Tracked edits add `.dirty`. Archives without Git metadata fall back to the Cargo version.
+
+## Publish a version
+
+Install Node.js 22 or newer and `cargo install cargo-release --version 1.1.7 --locked`. Use a clean, up-to-date branch with push access to origin. Preview first. The command with `--execute` updates Cargo.toml and Cargo.lock, commits, tags and pushes after confirmation. Publishing to crates.io is disabled.
+
+For a release candidate on any branch, run the following from the workspace root.
+
+```sh
+cargo release --workspace 0.3.0-rc.1
+cargo release --workspace 0.3.0-rc.1 --execute
+```
+
+For a stable release, check out main and synchronize it with origin first. Choose a new version higher than the previous stable release.
+
+```sh
+cargo release --workspace 0.3.0
+cargo release --workspace 0.3.0 --execute
+```
+
+The local hook checks the branch name. CI checks the tag against the fetched main tip because Git tags do not carry a source branch. If main requires a pull request, merge the version and lockfile bump through review, then tag that exact main commit with `git tag -a v0.3.0 -m "Sigmund v0.3.0"` and `git push origin v0.3.0`. Run the workflow manually before tagging to check native rendering on each target.
+
+## Publication and recovery
+
+Both Linux runners test a local container. The publication job combines the tested Linux server binaries into one multi-platform image. The Dockerfile expects a build context containing `amd64/sigmund-server` and `arm64/sigmund-server`. A local native build needs only its matching directory.
+
+After GHCR accepts the image, GitHub Actions uploads the four packages and SHA256SUMS to a draft and publishes it automatically. A failure between these operations can leave an image live before the GitHub release. Re-run failed jobs on the same run to finish an incomplete draft. Published release assets are left intact. Avoid rerunning older stable image jobs because they update the moving tags.
+
+On first publication, check GHCR visibility and package write access. Verify both platforms with `docker buildx imagetools inspect ghcr.io/volgy/sigmund:0.3.0`. To verify downloads, place the four archives and SHA256SUMS in one directory and run `sha256sum -c SHA256SUMS` or `shasum -a 256 -c SHA256SUMS` on macOS.

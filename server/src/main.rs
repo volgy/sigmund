@@ -76,6 +76,7 @@ impl Library {
 
     fn handle(&self, request: Request) -> Result<Reply> {
         match request {
+            Request::BuildInfo => Ok(Reply::BuildInfo(sigmund_core::BUILD.into())),
             Request::Catalog => Ok(Reply::Catalog(self.catalog()?)),
             Request::Open(name) => Ok(Reply::Opened(self.open(&name)?.describe())),
             Request::Analyze { name, key, job } => {
@@ -158,9 +159,13 @@ async fn main() -> Result<()> {
     let mut root = None;
     let mut bind = "127.0.0.1:8080".to_string();
     let mut web = None;
-    let usage = "sigmund-server --recordings DIR [--bind 127.0.0.1:8080] [--web dist]";
+    let usage = "sigmund-server --recordings DIR [--bind 127.0.0.1:8080] [--web DIR] | --version";
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--version" | "-V" => {
+                println!("sigmund-server {}", sigmund_core::BUILD);
+                return Ok(());
+            }
             "--recordings" => root = Some(PathBuf::from(args.next().context(usage)?)),
             "--bind" => bind = args.next().context(usage)?,
             "--web" => web = Some(PathBuf::from(args.next().context(usage)?)),
