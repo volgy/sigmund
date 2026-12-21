@@ -116,7 +116,7 @@ impl Scope {
             p.text(
                 label.center(),
                 Align2::CENTER_CENTER,
-                format!("CH {:02}", channel + 1),
+                self.channel_label(channel),
                 FontId::monospace(13.),
                 if active { GOLD } else { PAPER },
             );
@@ -433,7 +433,7 @@ impl Scope {
             |ui| {
                 let title = if width < 455. { "" } else { "   /   TRACE" };
                 ui.label(
-                    RichText::new(format!("CH {:02}{title}", self.active + 1))
+                    RichText::new(format!("{}{title}", self.channel_label(self.active)))
                         .color(GOLD)
                         .monospace(),
                 );

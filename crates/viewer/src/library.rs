@@ -5,6 +5,7 @@ use crate::{
 };
 use eframe::egui::*;
 use sigmund_core::analysis::{Location, OpenSet, Page, Recording, Reply, Request};
+use sigmund_core::recording::DEMO_NAME;
 
 mod members;
 #[cfg(not(target_arch = "wasm32"))]
@@ -123,15 +124,27 @@ impl Folder {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn server_enabled() -> bool {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.body())
+        .is_some_and(|body| body.has_attribute("data-server"))
+}
+
 impl Library {
-    pub fn new(ctx: &Context) -> Self {
-        let mut library = Self::default();
+    pub fn new(_ctx: &Context) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
-        let path = std::env::args().nth(1).unwrap_or_default();
-        #[cfg(target_arch = "wasm32")]
-        let path = String::new();
-        library.files.start(ctx, Request::Open(path));
-        library
+        if let Some(path) = std::env::args().nth(1).filter(|path| !path.is_empty()) {
+            let mut library = Self::default();
+            library.files.start(_ctx, Request::Open(path));
+            return library;
+        }
+        Self::default()
+    }
+
+    pub fn open_demo(&mut self, ctx: &Context) {
+        self.files.start(ctx, Request::Open(String::new()));
     }
 
     pub fn files_visible(&self) -> bool {
@@ -478,7 +491,7 @@ impl Browser {
         self.home = true;
         self.cancel();
         #[cfg(target_arch = "wasm32")]
-        if self.names.is_none() {
+        if self.names.is_none() && server_enabled() {
             self.start(_ctx, Request::Libraries);
         }
     }
@@ -921,7 +934,7 @@ impl Browser {
                 #[cfg(not(target_arch = "wasm32"))]
                 self.saved.show(ui, request, picker);
                 #[cfg(target_arch = "wasm32")]
-                {
+                if server_enabled() {
                     ui.horizontal(|ui| {
                         section(ui, "SERVER LIBRARIES");
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -946,7 +959,7 @@ impl Browser {
                 }
                 ui.add_space(8.);
                 ui.separator();
-                if row(ui, Icon::Array, "Array Demo", "8 CH", false).clicked() {
+                if row(ui, Icon::Array, DEMO_NAME, "8 CH", false).clicked() {
                     *request = Some(Request::Open(String::new()));
                 }
             });

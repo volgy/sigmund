@@ -11,6 +11,8 @@ use std::{
     sync::Arc,
 };
 
+pub const DEMO_NAME: &str = "Array Demo";
+
 #[derive(Clone, Copy, Debug)]
 pub struct Format {
     pub width: usize,
@@ -496,7 +498,11 @@ impl Session {
         &self.sources[self.channels[ch].0]
     }
     pub fn demo() -> Arc<Self> {
+        use sigmf::{annotation::Annotation, capture::Capture, global::Global};
+
         let len = 1 << 20;
+        let rate = 10e6;
+        let center = 915e6;
         let mut rng = 173u32;
         let mut noise = || {
             rng ^= rng << 13;
@@ -544,30 +550,61 @@ impl Session {
                 v.push(z + C::new(noise(), noise()) * (0.0012 + a * 0.0003));
             }
         }
+        // Mark one example of each event, using the same fractional time
+        // and frequency coordinates as the generator above.
+        let frame = |t: f64| (t * len as f64).ceil() as u64;
+        let event =
+            |start, end| Annotation::builder(frame(start)).sample_count(frame(end) - frame(start));
+        let annotations = vec![
+            event(1. / 12., 1.72 / 12.)
+                .frequency_range(center + 0.20 * rate, center + 0.25 * rate)
+                .label("FSK packet")
+                .comment("The signal switches between two tones, 2.05 and 2.45 MHz above center.")
+                .build()
+                .unwrap(),
+            event((1. - 0.31) / 3., (1.62 - 0.31) / 3.)
+                .frequency_range(center - 0.44 * rate, center + 0.16 * rate)
+                .label("Up-chirp")
+                .comment(
+                    "The frequency rises linearly. Compare the sweep strength across channels.",
+                )
+                .build()
+                .unwrap(),
+            event(3.77 / 5., 4. / 5.)
+                .label("Noise burst")
+                .comment("A short burst of broadband noise reaches all eight channels together.")
+                .build()
+                .unwrap(),
+        ];
+        let mut global = Global::new("1.2.6", "cf32_le".parse().unwrap());
+        global.set_sample_rate(rate);
+        global.set_num_channels(data.len() as u64);
+        let mut capture = Capture::new(0);
+        capture.set_frequency(center);
         let source = Source {
             data: Data::Synthetic(data),
             fmt: Format::parse("cf32_le").unwrap(),
             lanes: 8,
             len: len as u64,
-            name: "Array Demo".into(),
+            name: DEMO_NAME.into(),
             datatype: "cf32_le".into(),
             offset: 0,
             captures: vec![Segment {
                 start: 0,
                 stored: 0,
                 end: len as u64,
-                freq: Some(915e6),
+                freq: Some(center),
                 utc: None,
                 index: None,
             }],
-            meta: None,
+            meta: Some(Metadata::new(global, annotations, vec![capture])),
         };
         Arc::new(Self {
-            name: "Array study  /  Demo".into(),
+            name: DEMO_NAME.into(),
             sources: vec![source],
             channels: (0..8).map(|i| (0, i)).collect(),
             len: len as u64,
-            rate: 10e6,
+            rate,
             key: String::new(),
             warning: String::new(),
             collection: None,

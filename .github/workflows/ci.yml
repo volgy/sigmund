@@ -117,6 +117,22 @@ jobs:
             npm install --prefix target/browser --ignore-scripts --no-audit playwright-core@1.55.1
             node scripts/browser.mjs
           fi
+      - name: Test the standalone viewer at the GitHub Pages path
+        if: matrix.platform == 'linux-x86_64'
+        run: |
+          mkdir -p target/pages/sigmund
+          cp dist/*.js dist/*.wasm target/pages/sigmund/
+          sed 's/ data-server//g' dist/index.html > target/pages/sigmund/index.html
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory target/pages &
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          export SIGMUND_TEST_URL=http://127.0.0.1:8765/sigmund/
+          curl -fsS --retry 5 --retry-connrefused "$SIGMUND_TEST_URL" -o /dev/null
+          node scripts/browser.mjs --standalone
+      - if: matrix.platform == 'linux-x86_64' && needs.web.outputs.kind == 'stable'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: target/pages/sigmund
       - if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
@@ -144,3 +160,18 @@ jobs:
       version: ${{ needs.web.outputs.version }}
       kind: ${{ needs.web.outputs.kind }}
       image: ${{ needs.web.outputs.image }}
+
+  pages:
+    needs: [web, publish]
+    if: needs.web.outputs.kind == 'stable'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    concurrency: github-pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

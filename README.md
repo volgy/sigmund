@@ -5,11 +5,14 @@
 </h1>
 <p align="center"><em>Psychoanalysis for signals.</em></p>
 <p align="center">
+  <a href="https://volgy.github.io/sigmund/"><img src="https://img.shields.io/badge/Open_in_browser-087F8C" alt="Open Sigmund in your browser"></a>
   <a href="https://github.com/volgy/sigmund/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/volgy/sigmund/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="Build and test on main"></a>
   <a href="https://github.com/volgy/sigmund/releases/latest"><img src="https://img.shields.io/github/v/release/volgy/sigmund" alt="Latest stable release"></a>
 </p>
 
 Sigmund is a Rust viewer for recorded complex I/Q. The native desktop and WebAssembly builds share an egui interface, a wgpu renderer and the same signal processing code.
+
+[Open Sigmund in your browser](https://volgy.github.io/sigmund/) to try **Array Demo** or analyze local SigMF recordings. Your files stay on your computer. For shared libraries, run `sigmund-server`.
 
 **Choose a recording and Sigmund selects the analysis engine.** Desktop files and personal S3 locations use a native worker thread. Browser files stay in a Web Worker. Recordings from server directories or S3 libraries use the server's Rust engine. The viewer receives recording details, spectral intensities and cursor results. If a server request fails, use **Retry**. There is no automatic fallback to transferring the recording.
 
@@ -41,7 +44,7 @@ The server has no authentication or TLS. Keep it on loopback or behind a trusted
 
 Install Rust with rustup. The repository pins the toolchain. On macOS install the Xcode command line tools. On Windows use the MSVC toolchain and install Visual Studio Build Tools with **Desktop development with C++**, including the Windows SDK.
 
-From the workspace root, run the eight-channel demo or supply a local file. In PowerShell, quote paths with spaces, for example `cargo run --locked -p sigmund -- "C:\IQ recordings\tone.sigmf-meta"`.
+From the workspace root, start the viewer empty or supply a local file. In PowerShell, quote paths with spaces, for example `cargo run --locked -p sigmund -- "C:\IQ recordings\tone.sigmf-meta"`.
 
 ```sh
 cargo run --locked -p sigmund
@@ -65,7 +68,7 @@ cargo run --locked --release -p sigmund-server -- \
 
 Visit [localhost:8080](http://localhost:8080) and choose **Open**. Under **This computer**, choose **Open files…** or **Open folder in Files…** to analyze local recordings in a browser worker. Under **Server libraries**, select a library to browse its folders. Click a breadcrumb to go back, **Refresh** to reload, or **Load more** for another page.
 
-Use one `--library` per named directory or S3 prefix. Names must be unique. Without libraries, the web viewer runs with browser-local files and the demo. Everyone with server access can browse every configured library. The server rejects symbolic links and paths outside a library. Keep metadata, datasets and collection members together in one folder. Reopen a recording if it changes or the server evicts its session.
+Use one `--library` per named directory or S3 prefix. Names must be unique. Without libraries, the web viewer runs with browser-local files and **Array Demo**. Everyone with server access can browse every configured library. The server rejects symbolic links and paths outside a library. Keep metadata, datasets and collection members together in one folder. Reopen a recording if it changes or the server evicts its session.
 
 Release binaries and the Docker image always serve the embedded viewer. Builds without `embed-web` serve `dist/` from the working directory when `dist/index.html` exists and otherwise run the analysis API alone. Keep configuration files and recordings outside `dist/`. After `trunk build --release`, run `cargo build --release --locked --workspace --features sigmund-server/embed-web` to embed the viewer. Rerun both commands after web changes. On macOS use `./macos/build.sh --features sigmund-server/embed-web` for the bundle.
 
@@ -143,6 +146,8 @@ Click the **sigmund** logo to view or copy build information. With a remote reco
 
 Use **Open…** (O) to choose a recording, manage S3 locations or open **Array Demo**. Press **Esc** to cancel without losing your place in **Files**.
 
+Choose **Array Demo** on the start screen or in **Open…** to generate eight channels, **Array Demo CH0** through **Array Demo CH7**. Hover over **FSK packet**, **Up-chirp**, or **Noise burst** to see what each annotation marks. Choose **All** to compare all eight channels.
+
 Toggle the resizable **Files** sidebar with **B**. It starts hidden and follows the recordings you open until you choose a working folder.
 
 To choose a working folder, select **Open folder in Files…** on your computer, or navigate to any S3 prefix or server folder and click **Show in Files**. This opens the sidebar and leaves the current recording on screen. You can also choose a folder directly in the sidebar. Opening another recording with **Open…** keeps your chosen folder, filter and scroll position. The sidebar highlights the current recording when it can identify it in that folder.
@@ -188,7 +193,7 @@ Drag the left edge of **Analysis** to change its width or the top edge of **Trac
 | M | Inspect SigMF metadata |
 | [ and ] | Previous or next recording while browsing |
 | F, Z, Backspace | Fit, focus selection, restore view |
-| 1–9, ↑ / ↓ | Select or cycle channels |
+| 1–9 (0–7 in Array Demo), ↑ / ↓ | Select or cycle channels |
 | S | Solo the active channel or restore its group |
 | P, D | Toggle analysis and trace panels |
 

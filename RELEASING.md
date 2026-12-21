@@ -6,7 +6,13 @@ All workspace crates inherit `workspace.package.version` from Cargo.toml. The ta
 |---|---|---|---|
 | Manual run | Any branch | Downloadable workflow artifacts | Optional `dev-<8-digit SHA>` |
 | `v0.3.0-alpha.1`, `v0.3.0-beta.1`, `v0.3.0-rc.1` | Any branch | Pre-release | Exact version without the v |
-| `v0.3.0` | Current tip of main | Stable release | `0.3.0`, `0.3`, `latest` |
+| `v0.3.0` | Current tip of main | Stable release and GitHub Pages viewer | `0.3.0`, `0.3`, `latest` |
+
+## GitHub Pages
+
+Set **Settings → Pages → Build and deployment → Source** to **GitHub Actions** once. If the `github-pages` environment restricts deployments, allow release tags matching `v*`.
+
+CI tests the web build both with the embedded server and under `/sigmund/` with server libraries disabled. After a stable release is published, the `pages` job deploys that standalone copy to [the web viewer](https://volgy.github.io/sigmund/). If deployment fails, rerun the failed job on the latest stable release while its Pages artifact is available.
 
 ## Development builds
 

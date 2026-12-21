@@ -17,6 +17,29 @@ fn fixture(p: &std::path::Path, datatype: &str) -> anyhow::Result<std::sync::Arc
 }
 
 #[test]
+fn array_demo_shares_annotations_across_zero_based_channels() {
+    let session = Session::demo();
+    let info = session.describe();
+    assert!(info.is_demo());
+    assert_eq!(info.name, "Array Demo");
+    assert_eq!(info.channels.len(), 8);
+    for (i, channel) in info.channels.iter().enumerate() {
+        assert_eq!(channel.name, format!("Array Demo CH{i}"));
+    }
+    let Reply::Annotations(tracks) = session.analyze(Job::Annotations(1 << 7)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].channels, 0..8);
+    let items = &tracks[0].items;
+    assert_eq!(items.len(), 3);
+    for item in items {
+        assert!(!item.frames.is_empty() && item.frames.end <= info.len);
+        assert!(!item.label.is_empty() && !item.comment.is_empty());
+    }
+}
+
+#[test]
 fn collections_match_interleaved_recordings() {
     let dir = tempfile::tempdir().unwrap();
     let file = |name: &str| dir.path().join(name);

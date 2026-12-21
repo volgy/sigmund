@@ -12,7 +12,7 @@ use crate::{
     render::Spectrogram,
 };
 use eframe::egui::*;
-use sigmund_core::{analysis::*, dsp::*};
+use sigmund_core::{analysis::*, dsp::*, recording::DEMO_NAME};
 
 pub const GOLD: Color32 = Color32::from_rgb(255, 183, 77);
 pub(crate) const ICE: Color32 = Color32::from_rgb(107, 222, 232);
@@ -217,7 +217,7 @@ impl eframe::App for Viewer {
         if let Some(opened) = self.library.poll(&ctx) {
             self.gpu.clear();
             let mut next = Scope::new(opened.info, opened.backend);
-            if !next.info.key.is_empty() {
+            if !next.info.is_demo() {
                 next.groups = self.library.groups().collect();
             }
             if let Some(old) = &self.scope {
@@ -278,7 +278,7 @@ impl eframe::App for Viewer {
                             if self.library.opening() {
                                 ui.spinner();
                             }
-                            if !s.info.key.is_empty()
+                            if !s.info.is_demo()
                                 && !self.library.modal()
                                 && self.about.is_none()
                                 && (action(ui, Icon::Info, "Metadata", inspecting)
@@ -331,11 +331,24 @@ impl eframe::App for Viewer {
             CentralPanel::default()
                 .frame(Frame::new().fill(DARK))
                 .show(ui, |ui| {
-                    ui.centered_and_justified(|ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space((ui.available_height() * 0.5 - 40.).max(0.));
                         if self.library.opening() {
                             ui.spinner();
                         } else {
-                            ui.weak("Open a SigMF recording to start");
+                            if self.library.modal() || self.about.is_some() {
+                                ui.disable();
+                            }
+                            if action(ui, Icon::Open, "Open recording…", false).clicked() {
+                                self.library.show(&ctx);
+                            }
+                            ui.add_space(6.);
+                            if action(ui, Icon::Array, DEMO_NAME, false)
+                                .on_hover_text("Explore eight synthetic channels with annotations")
+                                .clicked()
+                            {
+                                self.library.open_demo(&ctx);
+                            }
                         }
                     });
                 });
@@ -350,6 +363,14 @@ impl eframe::App for Viewer {
 }
 
 impl Scope {
+    fn channel_label(&self, index: usize) -> String {
+        if self.info.is_demo() {
+            format!("CH{index}")
+        } else {
+            format!("CH {:02}", index + 1)
+        }
+    }
+
     fn new(info: Recording, backend: Backend) -> Self {
         let view = View::fit(info.len);
         let visible = (0..info.channels.len().min(4)).collect();
@@ -600,6 +621,7 @@ impl Scope {
                 self.select((self.active + count - 1) % count);
             }
             for (n, key) in [
+                Key::Num0,
                 Key::Num1,
                 Key::Num2,
                 Key::Num3,
@@ -611,6 +633,7 @@ impl Scope {
                 Key::Num9,
             ]
             .into_iter()
+            .skip(usize::from(!self.info.is_demo()))
             .take(count)
             .enumerate()
             {
@@ -783,9 +806,7 @@ impl Scope {
                     {
                         self.all();
                     }
-                    if !self.info.key.is_empty() {
-                        self.annotations.button(ui);
-                    }
+                    self.annotations.button(ui);
                     if self.step(ui.max_rect().width() - 76.)
                         > 8 * (self.cfg.n / self.cfg.overlap) as u64
                     {
@@ -822,9 +843,7 @@ impl Scope {
                         && (missing.is_none() || self.trace.is_none())
                     {
                         self.request(Job::Trace(probe));
-                    } else if !self.info.key.is_empty()
-                        && let Some(mask) = self.annotations.missing(&self.visible)
-                    {
+                    } else if let Some(mask) = self.annotations.missing(&self.visible) {
                         self.annotations
                             .request(&mut self.backend, &self.info.key, mask);
                     } else if let Some(tile) = missing {

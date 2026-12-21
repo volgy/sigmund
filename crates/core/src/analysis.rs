@@ -76,6 +76,13 @@ pub struct Recording {
     pub warning: String,
 }
 
+impl Recording {
+    /// File-backed sessions always have a content key.
+    pub fn is_demo(&self) -> bool {
+        self.key.is_empty()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tile {
     pub channel: usize,
@@ -290,7 +297,9 @@ impl Session {
             .map(|&(index, lane)| {
                 let s = &self.sources[index];
                 Channel {
-                    name: if s.lanes > 1 {
+                    name: if self.key.is_empty() {
+                        format!("{} CH{lane}", s.name)
+                    } else if s.lanes > 1 {
                         format!("{} / {}", s.name, lane + 1)
                     } else {
                         s.name.clone()

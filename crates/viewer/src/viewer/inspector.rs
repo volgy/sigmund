@@ -151,9 +151,13 @@ impl Scope {
             .inner
             .clicked()
         {
+            let name = if self.info.is_demo() {
+                channel.name.clone()
+            } else {
+                format!("Channel {}", self.active + 1)
+            };
             ui.ctx().copy_text(format!(
-                "Channel {}\nTime {:.9} s\nOffset {:.3} Hz\nLevel {level}",
-                self.active + 1,
+                "{name}\nTime {:.9} s\nOffset {:.3} Hz\nLevel {level}",
                 self.cursor.time / self.info.rate,
                 offset
             ));
@@ -236,7 +240,7 @@ impl Scope {
             }
             let ch = &self.info.channels[index];
             let label = if numbered {
-                format!("CH {:02}", index + 1)
+                self.channel_label(index)
             } else {
                 ch.name.clone()
             };

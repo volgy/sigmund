@@ -7,14 +7,19 @@ const browser = await chromium.launch({
 });
 try {
   const page = await browser.newPage();
+  const standalone = process.argv.includes('--standalone');
+  let posts = 0;
+  page.on('request', req => { if (req.method() === 'POST') posts++; });
   page.on('pageerror', console.error);
   page.on('console', msg => console.log(msg.text()));
   // Observe the real worker responses, including the incremental file picker.
   await page.addInitScript(() => {
     window.replies = [];
+    window.workers = 0;
     window.Worker = class extends Worker {
       constructor(...args) {
         super(...args);
+        window.workers++;
         this.addEventListener('message', ({ data }) => {
           const bytes = new Uint8Array(data);
           window.replies.push({
@@ -28,13 +33,15 @@ try {
   // The viewer removes the loading indicator only after eframe starts.
   await page.locator('#scope').waitFor();
   await page.locator('#loading').waitFor({state: 'detached'});
-  await page.waitForFunction(() => replies.some(r => r.size > 32768));
-  await page.locator('#scope').focus();
-  const discovery = page.waitForResponse(r => r.url().endsWith('/api/v3/analysis'));
-  await page.keyboard.press('o');
-  assert.equal((await discovery).status(), 200);
-  let posts = 0;
-  page.on('request', req => { if (req.method() === 'POST') posts++; });
+  assert.equal(await page.evaluate(() => window.workers), 0, 'startup must not load Array Demo');
+  async function openPicker() {
+    await page.locator('#scope').focus();
+    const discovery = !standalone && page.waitForResponse(r => r.url().endsWith('/api/v3/analysis'));
+    await page.keyboard.press('o');
+    if (discovery) assert.equal((await discovery).status(), 200);
+  }
+  await openPicker();
+  const initial = posts;
   await page.evaluate(() => { replies.length = 0; });
   const files = page.locator('#files');
   await files.setInputFiles({ name: 'local.sigmf-data', mimeType: 'application/octet-stream',
@@ -48,16 +55,13 @@ try {
     })) });
   await page.waitForFunction(() => {
     // A missing-file reply can also contain the dataset name. Require the same
-    // worker to produce a spectrum so a late demo image cannot pass the test.
+    // worker to produce a spectrum before accepting the open.
     const opened = replies.find(r => r.text.includes('local.sigmf-data'));
     return opened && replies.some(r => r.worker === opened.worker && r.size > 32768);
   });
-  assert.equal(posts, 0, 'browser local analysis must not send files or analysis requests');
+  assert.equal(posts, initial, 'browser local analysis must not send files or analysis requests');
 
-  await page.locator('#scope').focus();
-  const reopened = page.waitForResponse(r => r.url().endsWith('/api/v3/analysis'));
-  await page.keyboard.press('o');
-  assert.equal((await reopened).status(), 200);
+  await openPicker();
   const before = posts;
   const pair = (name, stamp) => [
     {name:name + '.sigmf-meta', mimeType:'application/json', buffer:Buffer.from(JSON.stringify({
@@ -78,6 +82,7 @@ try {
   await page.waitForFunction(() => replies.some(r => r.text.includes('core:datatype')));
   await page.keyboard.press('Escape');
   assert.equal(posts, before, 'local multi-open must stay in the browser');
+  if (standalone) assert.equal(posts, 0, 'static hosting must never contact an analysis server');
 } finally {
   await browser.close();
 }
