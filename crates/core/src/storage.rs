@@ -5,11 +5,23 @@ use anyhow::{Result, ensure};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub trait Remote: Send + Sync {
+    fn read(&self, buf: &mut [u8], offset: u64) -> Result<()>;
+    fn prepare(&self, ranges: &[std::ops::Range<u64>]) -> Result<()>;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum Native {
+    Disk(std::fs::File),
+    Remote(Box<dyn Remote>),
+}
+
 pub struct Input {
     pub size: u64,
     pub identity: String,
     #[cfg(not(target_arch = "wasm32"))]
-    file: std::fs::File,
+    file: Native,
     #[cfg(target_arch = "wasm32")]
     file: web_sys::File,
 }
@@ -29,7 +41,7 @@ impl Input {
                 info.len(),
                 info.modified()?
             ),
-            file,
+            file: Native::Disk(file),
         })
     }
 
@@ -42,18 +54,45 @@ impl Input {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn object(size: u64, identity: String, reader: impl Remote + 'static) -> Self {
+        Self {
+            size,
+            identity,
+            file: Native::Remote(Box::new(reader)),
+        }
+    }
+    pub fn remote(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return matches!(self.file, Native::Remote(_));
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+    pub fn prepare(&self, _ranges: &[std::ops::Range<u64>]) -> Result<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Native::Remote(file) = &self.file {
+            return file.prepare(_ranges);
+        }
+        Ok(())
+    }
+
     pub fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> Result<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let file = match &self.file {
+            Native::Remote(f) => return f.read(buf, offset),
+            Native::Disk(f) => f,
+        };
         #[cfg(unix)]
         {
             use std::os::unix::fs::FileExt;
-            self.file.read_exact_at(buf, offset)?;
+            file.read_exact_at(buf, offset)?;
         }
         #[cfg(windows)]
         {
             use std::os::windows::fs::FileExt;
             let mut n = 0;
             while n < buf.len() {
-                let count = self.file.seek_read(&mut buf[n..], offset + n as u64)?;
+                let count = file.seek_read(&mut buf[n..], offset + n as u64)?;
                 ensure!(count != 0, "Unexpected end of recording");
                 n += count;
             }

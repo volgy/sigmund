@@ -10,55 +10,65 @@ use std::sync::{
 #[path = "web.rs"]
 mod web;
 #[cfg(target_arch = "wasm32")]
-pub use web::{Transport, pick_file, selected_files};
+pub use web::{LocalFiles, Transport};
 
 #[cfg(not(target_arch = "wasm32"))]
-pub struct Transport(Sender<Request>);
+pub struct Transport {
+    sender: Sender<(Request, sigmund_storage::CancellationToken)>,
+    token: sigmund_storage::CancellationToken,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Transport {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Transport {
-    fn new(ctx: Context, url: String, replies: Sender<Response>) -> Result<Self, String> {
+    fn new(
+        ctx: Context,
+        root: Option<sigmund_storage::Root>,
+        replies: Sender<Response>,
+    ) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let agent = ureq::AgentBuilder::new()
-                .timeout(std::time::Duration::from_secs(30))
-                .build();
             let mut session = None;
-            for request in rx {
-                let result = if url.is_empty() {
-                    local(&mut session, request)
-                } else {
-                    remote(&agent, &url, request)
-                };
+            for (request, token) in rx {
+                let result = sigmund_storage::cancellable(token, || match (&root, request) {
+                    (Some(root), Request::List(loc, token)) => {
+                        root.list(&loc.path, token).map(Reply::Page)
+                    }
+                    (Some(root), Request::OpenLibrary(loc)) => root.open(&loc.path).map(|s| {
+                        let info = s.describe();
+                        session = Some(s);
+                        Reply::Opened(info)
+                    }),
+                    (_, request) => local(&mut session, request),
+                });
                 if replies.send(result.map_err(|e| format!("{e:#}"))).is_err() {
                     break;
                 }
                 ctx.request_repaint();
             }
         });
-        Ok(Self(tx))
+        Ok(Self {
+            sender: tx,
+            token: Default::default(),
+        })
     }
 
-    fn send(&self, request: Request) -> Result<(), String> {
-        self.0
-            .send(request)
+    fn cancel(&self) {
+        self.token.cancel();
+    }
+
+    fn send(&mut self, request: Request) -> Result<(), String> {
+        self.token = sigmund_storage::CancellationToken::new();
+        self.sender
+            .send((request, self.token.clone()))
             .map_err(|_| "Analysis thread stopped".into())
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn remote(agent: &ureq::Agent, url: &str, request: Request) -> anyhow::Result<Reply> {
-    use std::io::Read;
-    let body = postcard::to_allocvec(&request)?;
-    let mut bytes = vec![];
-    agent
-        .post(&format!("{url}/api/v1/analysis"))
-        .set("Content-Type", "application/octet-stream")
-        .send_bytes(&body)?
-        .into_reader()
-        .take(32 * 1024 * 1024)
-        .read_to_end(&mut bytes)?;
-    postcard::from_bytes::<Response>(&bytes)?.map_err(anyhow::Error::msg)
 }
 
 fn local(session: &mut Option<Arc<Session>>, request: Request) -> anyhow::Result<Reply> {
@@ -70,11 +80,20 @@ fn local(session: &mut Option<Arc<Session>>, request: Request) -> anyhow::Result
             } else {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    Session::open(std::path::Path::new(&path), None)?
+                    Session::open(std::path::Path::new(&path))?
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
-                    web::open(&path)?
+                    match web::open(&path) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            let missing = web::missing(&path);
+                            if !missing.is_empty() {
+                                return Ok(Reply::Missing(missing));
+                            }
+                            return Err(e);
+                        }
+                    }
                 }
             };
             let info = s.describe();
@@ -85,7 +104,7 @@ fn local(session: &mut Option<Arc<Session>>, request: Request) -> anyhow::Result
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Open a recording first"))?
             .analyze(job),
-        Request::Catalog => anyhow::bail!("Enter a server address"),
+        _ => anyhow::bail!("Choose a library first"),
     }
 }
 
@@ -93,19 +112,29 @@ pub struct Backend {
     transport: Transport,
     replies: Receiver<Response>,
     pub busy: bool,
-    pub url: String,
+    cancelled: bool,
+    pub label: String,
+    pub server: bool,
 }
 
 impl Backend {
-    pub fn new(ctx: &Context, url: &str) -> Result<Self, String> {
-        let url = url.trim().trim_end_matches('/').to_owned();
+    pub fn new(
+        ctx: &Context,
+        server: bool,
+        #[cfg(not(target_arch = "wasm32"))] root: Option<sigmund_storage::Root>,
+    ) -> Result<Self, String> {
         let (tx, replies) = mpsc::channel();
-        let transport = Transport::new(ctx.clone(), url.clone(), tx)?;
+        #[cfg(target_arch = "wasm32")]
+        let transport = Transport::new(ctx.clone(), server, tx)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let transport = Transport::new(ctx.clone(), root, tx)?;
         Ok(Self {
             transport,
             replies,
             busy: false,
-            url,
+            cancelled: false,
+            label: "Local".into(),
+            server,
         })
     }
 
@@ -115,75 +144,16 @@ impl Backend {
         Ok(())
     }
 
+    pub fn cancel(&mut self) {
+        if self.busy && !self.cancelled {
+            self.cancelled = true;
+            self.transport.cancel();
+        }
+    }
+
     pub fn poll(&mut self) -> Option<Response> {
         let result = self.replies.try_recv().ok()?;
         self.busy = false;
-        Some(result)
-    }
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
-    use super::*;
-    use sigmund_core::dsp::{Probe, Settings};
-
-    #[test]
-    #[ignore = "requires a running Sigmund server and a local copy of the same recording"]
-    fn desktop_matches_server() -> anyhow::Result<()> {
-        let url = std::env::var("SIGMUND_SERVER")?;
-        let path = std::env::var("SIGMUND_TEST_PATH")?;
-        let agent = ureq::Agent::new();
-        let Reply::BuildInfo(build) = remote(&agent, &url, Request::BuildInfo)? else {
-            panic!("Missing server build information")
-        };
-        assert_eq!(build.lines().next(), Some(sigmund_core::VERSION));
-        let mut session = None;
-        let Reply::Opened(info) = local(&mut session, Request::Open(path))? else {
-            panic!()
-        };
-        let Reply::Catalog(names) = remote(&agent, &url, Request::Catalog)? else {
-            panic!()
-        };
-        assert!(names.contains(&info.name));
-        let Reply::Opened(server) = remote(&agent, &url, Request::Open(info.name.clone()))? else {
-            panic!()
-        };
-        assert_eq!(server.len, info.len);
-        let cfg = Settings::default();
-        let time = (info.len / 2) as i64;
-        for job in [
-            Job::Image(Tile {
-                channel: 0,
-                start: time as u64,
-                step: 1,
-                cfg,
-                first_bin: 0,
-                bins: cfg.n,
-            }),
-            Job::Psd(PsdRequest {
-                channel: 0,
-                cfg,
-                start: 0,
-                end: info.len,
-                band: None,
-            }),
-            Job::Trace(Probe {
-                channel: 0,
-                time,
-                cfg,
-                span: 2048,
-                band: None,
-            }),
-        ] {
-            let request = Request::Analyze {
-                name: info.name.clone(),
-                key: server.key.clone(),
-                job,
-            };
-            let a = local(&mut session, request.clone())?;
-            let b = remote(&agent, &url, request)?;
-            assert_eq!(postcard::to_allocvec(&a)?, postcard::to_allocvec(&b)?);
-        }
-        Ok(())
+        (!std::mem::take(&mut self.cancelled)).then_some(result)
     }
 }

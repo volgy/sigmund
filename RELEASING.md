@@ -1,6 +1,6 @@
 # Releasing Sigmund
 
-All three crates inherit `workspace.package.version` from Cargo.toml. The tag must match it exactly, including any pre-release suffix. Tagged releases publish automatically after the platform checks pass.
+All workspace crates inherit `workspace.package.version` from Cargo.toml. The tag must match it exactly, including any pre-release suffix. Tagged releases publish automatically after the platform checks pass.
 
 | Trigger | Allowed source | GitHub output | GHCR tags |
 |---|---|---|---|

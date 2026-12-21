@@ -2,14 +2,18 @@
 import init, { analyze } from "./sigmund.js";
 let ready;
 let files = [];
-let server = "";
+let server = false;
+let pending;
 self.onmessage = async ({ data }) => {
-    if (typeof data === "string") { server = data; return; }
+    if (data === null) { pending?.abort(); return; }
+    if (typeof data === "boolean") { server = data; return; }
     if (Array.isArray(data)) { files = data; return; }
     try {
         if (server) {
-            const response = await fetch(server + "/api/v1/analysis", {
-                method: "POST", body: data, signal: AbortSignal.timeout(30000),
+            pending = new AbortController();
+            const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(30000)]);
+            const response = await fetch("/api/v2/analysis", {
+                method: "POST", body: data, signal,
                 headers: { "Content-Type": "application/octet-stream" }
             });
             if (!response.ok) throw new Error("Server returned " + response.status);

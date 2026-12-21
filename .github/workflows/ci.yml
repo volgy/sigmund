@@ -105,7 +105,7 @@ jobs:
           mkdir -p "image/$arch" recordings
           cp "target/$PROFILE/sigmund-server" "image/$arch/"
           docker build -f Dockerfile -t sigmund:test image
-          docker run -d --name viewer -p 127.0.0.1:8080:8080 -v "$PWD/recordings:/recordings:ro" sigmund:test
+          docker run -d --name viewer -p 127.0.0.1:8080:8080 -v "$PWD/recordings:/recordings:ro" sigmund:test --library Lab=/recordings
           trap 'docker logs viewer; docker rm -f viewer' EXIT
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/ | cmp dist/index.html -
           if [[ "$arch" == amd64 ]]; then
