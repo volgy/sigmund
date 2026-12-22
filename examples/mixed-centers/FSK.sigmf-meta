@@ -1,0 +1,23 @@
+{
+  "global": {
+    "core:version": "1.2.6",
+    "core:datatype": "ci16_le",
+    "core:sample_rate": 8000000,
+    "core:description": "Synthetic Two-tone FSK for testing aligned recordings with different and missing center frequencies.",
+    "core:sha512": "173541c07ac754f6c0d68485e7742969daa5e926d908c74a53fdbe897cd28b3142a80db450c55263a593a13b85faf6695a451d200025431b3f589b6116307397"
+  },
+  "captures": [
+    {
+      "core:sample_start": 0,
+      "core:datetime": "2026-12-21T12:00:00.000000Z",
+      "core:frequency": 900000000
+    }
+  ],
+  "annotations": [
+    {
+      "core:sample_start": 80000,
+      "core:sample_count": 240000,
+      "core:label": "Two-tone FSK"
+    }
+  ]
+}
