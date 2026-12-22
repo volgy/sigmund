@@ -273,6 +273,15 @@ pub(crate) fn action(ui: &mut Ui, icon: Icon, title: &str, selected: bool) -> eg
 }
 
 pub(super) fn heading(ui: &mut Ui, icon: Icon, text: &str) {
+    heading_with_actions(ui, icon, text, |_| {});
+}
+
+pub(super) fn heading_with_actions(
+    ui: &mut Ui,
+    icon: Icon,
+    text: &str,
+    actions: impl FnOnce(&mut Ui),
+) {
     ui.add_space(6.);
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(15.), Sense::hover());
@@ -280,11 +289,16 @@ pub(super) fn heading(ui: &mut Ui, icon: Icon, text: &str) {
         ui.label(RichText::new(text).monospace().color(ICE).size(12.));
         ui.add_space(3.);
         let left = ui.next_widget_position();
-        ui.painter().hline(
-            left.x..=ui.max_rect().right(),
-            rect.center().y,
-            Stroke::new(1., LINE),
-        );
+        let right = ui
+            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                actions(ui);
+                ui.next_widget_position().x
+            })
+            .inner;
+        if right > left.x {
+            ui.painter()
+                .hline(left.x..=right, rect.center().y, Stroke::new(1., LINE));
+        }
     });
 }
 

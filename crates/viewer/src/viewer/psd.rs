@@ -162,19 +162,6 @@ impl Scope {
         self.psd.as_ref()?.pending()
     }
 
-    fn psd_center(&self, query: PsdRequest) -> Option<f64> {
-        let caps = &self.info.channels[query.channel].captures;
-        let i = caps
-            .partition_point(|c| c.start <= query.start)
-            .saturating_sub(1);
-        let center = caps[i].freq?;
-        caps[i + 1..]
-            .iter()
-            .take_while(|c| c.start < query.end)
-            .all(|c| c.freq == Some(center))
-            .then_some(center)
-    }
-
     pub(super) fn psd_plot(&self, ui: &Ui, rect: Rect, response: eframe::egui::Response) {
         let painter = ui.painter_at(rect);
         let font = FontId::monospace(11.);
@@ -208,7 +195,7 @@ impl Scope {
         }
         let db = &estimate.db;
         let axis = FrequencyAxis::new(
-            self.psd_center(query).unwrap_or(0.),
+            self.frequency_center().unwrap_or(0.),
             self.info.rate,
             db.len(),
             query.band,
@@ -358,7 +345,7 @@ impl Scope {
                     caption.push_str(&format!(" · {} FFT{plural}", e.windows));
                 }
             }
-            if self.psd_center(query).is_none() {
+            if self.frequency_center().is_none() {
                 caption.push_str(" · Δf");
             }
         }

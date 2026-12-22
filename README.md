@@ -181,11 +181,16 @@ Drag the left edge of **Analysis** to change its width or the top edge of **Trac
 ## First measurement
 
 1. Select **Open** or press **O**. Select either half of a SigMF pair or a collection. In the browser you can select the whole set together or use **Add files…** to supply missing companions. For datasets with custom names, start with their metadata. Extract `.sigmf` archives before opening.
-2. Click a track to make it active. Move the cursor to see time, frequency and level. **Peak offset** and **Peak level** report the strongest FFT bin across the full bandwidth at that time.
+2. Click a track to make it active. Move the cursor to see time, frequency and level. The peak readings report the strongest FFT bin across the full bandwidth at that time.
 3. Scroll to zoom at the pointer. Right-drag or Ctrl-drag (Command-drag on macOS) to pan. Drag the time bar to jump. Hold Alt or Option while scrolling to zoom in frequency.
-4. Drag across a burst to mark A and B. Drag near either marker to refine the selection. **Focus** zooms to it. **Back** restores the prior view.
+4. Drag across a burst to mark A and B. For full bandwidth, drag horizontally along the time labels below the bar. For the entire recording, drag vertically on a channel label at the left. Drag near either marker to refine the selection, or choose **Edit bounds…** under **Analysis → Selection**. **Focus** zooms to the selected time interval. **Back** restores the prior view.
 5. In **Trace**, switch from **Full band** to **Selected band** to shift and filter the signal. Press **T** to toggle bands. Drag the shaded band to retune or Shift-drag for a fresh selection. Escape clears the selection and restores **Full band**.
-6. Choose **I/Q**, **Amplitude**, **Phase** or **Frequency** for a time trace. Choose **PSD** for the active channel's power spectral density. Hover over the curve to read frequency and density at the strongest bin under the pointer. **Copy readings** copies the cursor measurements.
+6. Choose **I/Q**, **Amplitude**, **Phase** or **Frequency** for a time trace. Choose **PSD** for the active channel's power spectral density. Hover over the curve to read frequency and density at the strongest bin under the pointer.
+7. **Copy selection** copies the sample rate and time range on the shared timeline, followed by a plain-text table of channels, center frequencies, selected start and stop frequencies, and recording names. If a channel’s center changes or is unknown, the shared frequency offsets appear above the table.
+
+The button next to **Annotations** shows the current frequency scale for the spectrogram, PSD and **Edit bounds…**. Click **Abs Hz** to show offsets from the capture center, or **Rel Hz** to return to absolute frequencies. Absolute is the default when every capture on every loaded channel shares one known center frequency. Otherwise, **Rel Hz** is grayed out. In relative mode, the **Cursor** panel also shows absolute cursor and peak frequencies whenever the selected channel has a known center at the cursor time.
+
+In **Edit bounds…**, choose time units (s, ms, µs, ns) and frequency units (Hz, kHz, MHz, GHz) independently. Changing units converts both fields on that axis. Times start at the beginning of the timeline and round to the nearest sample boundary. Check **Entire recording** or **Full bandwidth** to open either axis, or uncheck it to enter limits. **Apply** updates the selection. **Cancel** or Escape discards the edits.
 
 | Shortcut | Action |
 |---|---|
@@ -211,7 +216,7 @@ A bin-centered unit-magnitude complex sinusoid reads 0 dBFS. The default FFT use
 
 **Selected band** filters the signal and zooms the PSD frequency axis to the selected bandwidth. The spectrogram and cursor measurements retain the full signal. Zooming preserves FFT bin spacing. Increase the FFT size in Analysis to resolve more bins in a narrow band.
 
-The two-sided PSD shows power per hertz in dBFS/Hz. Sigmund averages linear power before converting to decibels. The axis shows absolute frequency when all included captures share a known center frequency. Otherwise it shows offsets from each capture's center.
+The two-sided PSD shows power per hertz in dBFS/Hz. Sigmund averages linear power before converting to decibels. The header shows Δf when the frequency axis uses offsets.
 
 The viewer opens SigMF recordings and collections. Standalone raw IQ files, manual channel alignment and a persistent overview cache are unsupported.
 

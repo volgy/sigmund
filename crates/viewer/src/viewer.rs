@@ -5,6 +5,7 @@ mod inspector;
 mod metadata;
 mod plots;
 mod psd;
+mod selection;
 
 use crate::{
     backend::Backend,
@@ -65,6 +66,14 @@ struct Mark {
     freq: f64,
 }
 
+fn full_time([a, b]: [Mark; 2], len: u64) -> bool {
+    (a.time - b.time).abs() == len as f64
+}
+
+fn full_band([a, b]: [Mark; 2]) -> bool {
+    (a.freq - b.freq).abs() == 1.
+}
+
 // Both the selection readout and the PSD use whole sample boundaries.
 fn sample_interval([a, b]: [Mark; 2]) -> (u64, u64) {
     (
@@ -93,6 +102,8 @@ struct Scope {
     groups: Vec<(String, usize)>,
     remove: Option<usize>,
     info: Recording,
+    shared_center: Option<f64>,
+    absolute: bool,
     backend: Backend,
     view: View,
     last_view: View,
@@ -100,6 +111,8 @@ struct Scope {
     previous: Vec<View>,
     cursor: Mark,
     selection: Option<[Mark; 2]>,
+    selection_editor: Option<selection::Editor>,
+    copied_until: f64,
     active: usize,
     visible: Vec<usize>,
     cfg: Settings,
@@ -231,8 +244,11 @@ impl eframe::App for Viewer {
             self.scope = Some(next);
         }
         let typing = ctx.egui_wants_keyboard_input();
-        let inspecting = self.scope.as_ref().is_some_and(|s| s.metadata.is_some());
-        if !inspecting && self.about.is_none() && !typing && !self.library.editing_location() {
+        let modal = self
+            .scope
+            .as_ref()
+            .is_some_and(|s| s.metadata.is_some() || s.selection_editor.is_some());
+        if !modal && self.about.is_none() && !typing && !self.library.editing_location() {
             if ctx.input(|i| i.key_pressed(Key::O)) {
                 self.library.show(&ctx);
             }
@@ -281,12 +297,10 @@ impl eframe::App for Viewer {
                             if !s.info.is_demo()
                                 && !self.library.modal()
                                 && self.about.is_none()
-                                && (action(ui, Icon::Info, "Metadata", inspecting)
+                                && (action(ui, Icon::Info, "Metadata", s.metadata.is_some())
                                     .on_hover_text("Inspect the active recording (M)")
                                     .clicked()
-                                    || (!typing
-                                        && !inspecting
-                                        && ctx.input(|i| i.key_pressed(Key::M))))
+                                    || (!typing && !modal && ctx.input(|i| i.key_pressed(Key::M))))
                             {
                                 s.metadata = Some(metadata::Dialog::new(s.active));
                             }
@@ -300,7 +314,7 @@ impl eframe::App for Viewer {
                     });
                 });
             });
-        if let Some(index) = self.library.sidebar(ui, inspecting)
+        if let Some(index) = self.library.sidebar(ui, modal)
             && let Some(s) = &mut self.scope
         {
             s.select(index);
@@ -308,6 +322,7 @@ impl eframe::App for Viewer {
         if let Some(s) = &mut self.scope {
             if !self.library.modal()
                 && s.metadata.is_none()
+                && s.selection_editor.is_none()
                 && self.about.is_none()
                 && !typing
                 && !ctx.egui_wants_keyboard_input()
@@ -316,6 +331,7 @@ impl eframe::App for Viewer {
             }
             s.update(&mut self.gpu);
             s.draw(ui, &mut self.gpu);
+            s.edit_selection(&ctx);
             if let Some(dialog) = &mut s.metadata
                 && dialog.show(&ctx, &s.info, &s.groups)
             {
@@ -362,7 +378,46 @@ impl eframe::App for Viewer {
     }
 }
 
+// One reference must be valid for every track, even when panning or changing visibility.
+fn shared_center(info: &Recording) -> Option<f64> {
+    let center = info.channels.first()?.captures.first()?.freq?;
+    info.channels
+        .iter()
+        .all(|ch| !ch.captures.is_empty() && ch.captures.iter().all(|cap| cap.freq == Some(center)))
+        .then_some(center)
+        .filter(|f| f.is_finite())
+}
+
 impl Scope {
+    fn frequency_center(&self) -> Option<f64> {
+        self.shared_center.filter(|_| self.absolute)
+    }
+
+    fn frequency_button(&mut self, ui: &mut Ui) {
+        let (label, hint) = if self.absolute {
+            (
+                "Abs Hz",
+                "Absolute frequencies. Click to show offsets from the center.",
+            )
+        } else {
+            (
+                "Rel Hz",
+                "Offsets from the center. Click to show absolute frequencies.",
+            )
+        };
+        let button = Button::new(label).min_size(vec2(64., 0.));
+        if ui
+            .add_enabled(self.shared_center.is_some(), button)
+            .on_hover_text(hint)
+            .on_disabled_hover_text(
+                "Relative frequencies only. All channels and captures must share a known center to use absolute frequencies.",
+            )
+            .clicked()
+        {
+            self.absolute = !self.absolute;
+        }
+    }
+
     fn channel_label(&self, index: usize) -> String {
         if self.info.is_demo() {
             format!("CH{index}")
@@ -374,11 +429,14 @@ impl Scope {
     fn new(info: Recording, backend: Backend) -> Self {
         let view = View::fit(info.len);
         let visible = (0..info.channels.len().min(4)).collect();
+        let shared_center = shared_center(&info);
         Self {
             annotations: annotations::Overlays::default(),
             metadata: None,
             groups: vec![(String::new(), info.channels.len())],
             remove: None,
+            shared_center,
+            absolute: shared_center.is_some(),
             info,
             backend,
             view,
@@ -392,6 +450,8 @@ impl Scope {
                 freq: 0.,
             },
             selection: None,
+            selection_editor: None,
+            copied_until: 0.,
             cfg: Settings::default(),
             floor: -109.,
             ceiling: -22.,
@@ -442,6 +502,10 @@ impl Scope {
             }
             self.visible
                 .extend((first..self.info.channels.len()).take(8 - self.visible.len()));
+        }
+        // Preserve a deliberate scale choice across compatible channel edits.
+        if old.shared_center.is_some() && self.shared_center.is_some() {
+            self.absolute = old.absolute;
         }
         self.cfg = old.cfg;
         self.floor = old.floor;
@@ -647,7 +711,7 @@ impl Scope {
     fn band(&self) -> Option<Band> {
         let [a, b] = self.selection?;
         let width = (b.freq - a.freq).abs();
-        (width > 0.).then_some(Band {
+        (width > 0. && width < 1.).then_some(Band {
             center: (a.freq + b.freq) * 0.5,
             width,
         })
@@ -684,7 +748,7 @@ impl Scope {
                             "{} CH    {}S/s    {} samples",
                             self.info.channels.len(),
                             units(self.info.rate, ""),
-                            self.info.len
+                            sample_count(self.info.len)
                         ));
                         ui.colored_label(GOLD, &self.info.warning);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -806,7 +870,15 @@ impl Scope {
                     {
                         self.all();
                     }
-                    self.annotations.button(ui);
+                    // Wrap the display controls together on narrow panels.
+                    ui.allocate_ui_with_layout(
+                        vec2(166., ui.spacing().interact_size.y),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            self.annotations.button(ui);
+                            self.frequency_button(ui);
+                        },
+                    );
                     if self.step(ui.max_rect().width() - 76.)
                         > 8 * (self.cfg.n / self.cfg.overlap) as u64
                     {
@@ -856,6 +928,16 @@ impl Scope {
     }
 }
 
+fn sample_count(count: u64) -> String {
+    let mut digits = count.to_string();
+    let mut i = digits.len();
+    while i > 3 {
+        i -= 3;
+        digits.insert(i, ',');
+    }
+    digits
+}
+
 fn units(value: f64, unit: &str) -> String {
     axis_units(value, unit, f64::INFINITY)
 }
@@ -882,6 +964,27 @@ fn axis_units(value: f64, unit: &str, tick_step: f64) -> String {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absolute_frequency_requires_a_known_center_on_every_capture() {
+        let mut info = sigmund_core::recording::Session::demo().describe();
+        assert_eq!(shared_center(&info), Some(915e6));
+        // Channel 7 is outside the initial four visible tracks.
+        info.channels[7].captures[0].freq = None;
+        assert_eq!(shared_center(&info), None);
+        info.channels[7].captures[0].freq = Some(914e6);
+        assert_eq!(shared_center(&info), None);
+        let mut second = info.channels[7].captures[0].clone();
+        second.start = info.len / 2;
+        second.stored = second.start;
+        info.channels[7].captures[0].end = second.start;
+        info.channels[7].captures[0].freq = Some(915e6);
+        info.channels[7].captures.push(second);
+        assert_eq!(shared_center(&info), None);
+        info.channels[7].captures[1].freq = Some(915e6);
+        assert_eq!(shared_center(&info), Some(915e6));
+    }
+
     #[test]
     fn edits_preserve_measurements_and_reindex_visible_channels() {
         let data = sigmund_core::recording::Session::demo().describe();
@@ -903,6 +1006,8 @@ mod tests {
             s
         };
         let mut old = scope(vec![2], 0);
+        assert_eq!(old.frequency_center(), Some(915e6));
+        old.absolute = false;
         old.active = 1;
         old.visible = vec![1];
         old.previous.push(old.view);
@@ -923,6 +1028,7 @@ mod tests {
         old.cfg.n = 512;
         let mut added = scope(vec![2, 1], 100);
         added.restore(&old, Change::Add);
+        assert_eq!(added.frequency_center(), None);
         assert_eq!((added.active, added.visible.as_slice()), (1, &[1, 2][..]));
         assert_eq!((added.view.start, added.cursor.time), (350., 500.));
         assert_eq!(added.previous[0].span, added.info.len as f64);

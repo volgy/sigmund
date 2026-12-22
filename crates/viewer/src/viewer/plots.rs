@@ -3,16 +3,47 @@ use super::*;
 const INLINE_BAND: f32 = 640.;
 const INLINE_CAPTION: f32 = 930.;
 
+fn drag_range(response: &eframe::egui::Response, value: impl Fn(Pos2) -> f64) -> Option<[f64; 2]> {
+    if !response.dragged_by(PointerButton::Primary) {
+        return None;
+    }
+    let start = value(response.ctx.input(|i| i.pointer.press_origin())?);
+    let end = value(response.interact_pointer_pos()?);
+    (start != end).then_some([start, end])
+}
+
 impl Scope {
+    fn select_region(&mut self, times: [f64; 2], freqs: [f64; 2]) {
+        self.selection = Some([0, 1].map(|i| Mark {
+            time: times[i],
+            freq: freqs[i],
+        }));
+        self.tuned = false;
+    }
+
     pub(super) fn navigator(&mut self, ui: &mut Ui) {
-        let (r, resp) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click_and_drag());
+        let (id, r) = ui.allocate_space(vec2(ui.available_width(), 42.));
         let bar = Rect::from_min_max(r.min + vec2(76., 6.), r.max - vec2(0., 26.));
+        if bar.width() <= 1. {
+            return;
+        }
+        let (overview, ticks) = r.split_top_bottom_at_y(bar.bottom() + 4.);
+        let resp = ui.interact(overview, id, Sense::click_and_drag());
         let total = self.info.len as f64;
         if let Some(pos) = resp.interact_pointer_pos() {
             self.view.start =
                 ((pos.x - bar.left()) / bar.width()) as f64 * total - self.view.span / 2.;
             self.view.clamp(self.info.len, self.cfg.n);
+        }
+        let ruler = ui
+            .interact(ticks, id.with("time"), Sense::click_and_drag())
+            .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal)
+            .on_hover_text("Drag to select a time interval across the full bandwidth");
+        if let Some(times) = drag_range(&ruler, |p| {
+            let u = ((p.x - bar.left()) / bar.width()).clamp(0., 1.);
+            self.view.start + u as f64 * self.view.span
+        }) {
+            self.select_region(times, [-0.5, 0.5]);
         }
         let p = ui.painter();
         p.rect_filled(bar, 5., LINE);
@@ -71,6 +102,24 @@ impl Scope {
             .min(self.info.len)
     }
 
+    fn frequency_axis(&mut self, ui: &Ui, id: Id, label: Rect, channel: usize) {
+        let axis = ui
+            .interact(label, id, Sense::click_and_drag())
+            .on_hover_and_drag_cursor(CursorIcon::ResizeVertical)
+            .on_hover_text(
+                "Click to select this channel. Drag to select a band over the entire recording.",
+            );
+        if axis.clicked() || axis.drag_started() {
+            self.active = channel;
+        }
+        if let Some(freqs) = drag_range(&axis, |p| {
+            let v = ((label.bottom() - p.y) / label.height()).clamp(0., 1.);
+            self.view.low + v as f64 * self.view.band
+        }) {
+            self.select_region([0., self.info.len as f64], freqs);
+        }
+    }
+
     pub(super) fn tracks(
         &mut self,
         ui: &mut Ui,
@@ -82,16 +131,16 @@ impl Scope {
         let mut missing = None;
         let mut preview = None;
         for channel in self.visible.clone() {
-            let (r, response) =
-                ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
-            let rect = Rect::from_min_max(r.min + vec2(76., 0.), r.max);
+            let (id, r) = ui.allocate_space(vec2(ui.available_width(), h));
+            let (label, rect) = r.split_left_right_at_x(r.left() + 76.);
             if rect.width() <= 1. {
                 continue;
             }
+            self.frequency_axis(ui, id.with("frequency"), label, channel);
+            let response = ui.interact(rect, id, Sense::click_and_drag());
             self.interact(&response, rect, channel);
             let active = channel == self.active;
             let p = ui.painter_at(r);
-            let label = Rect::from_min_max(r.min, pos2(rect.left(), r.bottom()));
             p.rect_filled(
                 label,
                 CornerRadius {
@@ -125,11 +174,15 @@ impl Scope {
                     (r.top() + 12., self.view.low + self.view.band),
                     (r.bottom() - 12., self.view.low),
                 ] {
+                    let hz = self.frequency_center().unwrap_or_default() + offset * self.info.rate;
+                    let text = axis_units(hz, "Hz", self.view.band * self.info.rate / 10.);
+                    let size =
+                        ((label.width() - 8.) / (text.chars().count() as f32 * 0.61)).min(10.);
                     p.text(
                         pos2(label.center().x, y),
                         Align2::CENTER_CENTER,
-                        units(offset * self.info.rate, "Hz"),
-                        FontId::monospace(10.),
+                        text,
+                        FontId::monospace(size),
                         MUTED,
                     );
                 }
@@ -269,19 +322,31 @@ impl Scope {
                 p.rect_stroke(region, 0., Stroke::new(1., GOLD), StrokeKind::Inside);
             }
             if let Some([a, b]) = self.selection {
-                let region =
+                let frequency_only = full_time([a, b], self.info.len);
+                let mut region =
                     Rect::from_two_pos(pos2(x(a.time), y(a.freq)), pos2(x(b.time), y(b.freq)));
+                if frequency_only {
+                    region.set_left(rect.left());
+                    region.set_right(rect.right());
+                }
                 p.rect_filled(region, 0., GOLD.gamma_multiply(0.16));
                 p.rect_stroke(region, 0., Stroke::new(1., GOLD), StrokeKind::Inside);
                 for (mark, text) in [(a, "A"), (b, "B")] {
-                    p.vline(x(mark.time), rect.y_range(), Stroke::new(1., GOLD));
-                    p.text(
-                        pos2(x(mark.time) + 4., r.top() + 5.),
-                        Align2::LEFT_TOP,
-                        text,
-                        FontId::monospace(12.),
-                        GOLD,
-                    );
+                    let (pos, align) = if frequency_only {
+                        let edge = y(mark.freq);
+                        let above = edge == region.top() && edge > rect.top() + 15.
+                            || edge > rect.bottom() - 15.;
+                        let align = if above {
+                            Align2::LEFT_BOTTOM
+                        } else {
+                            Align2::LEFT_TOP
+                        };
+                        (pos2(rect.left() + 4., edge), align)
+                    } else {
+                        p.vline(x(mark.time), rect.y_range(), Stroke::new(1., GOLD));
+                        (pos2(x(mark.time) + 4., r.top() + 5.), Align2::LEFT_TOP)
+                    };
+                    p.text(pos, align, text, FontId::monospace(12.), GOLD);
                 }
             }
         }
@@ -297,9 +362,6 @@ impl Scope {
         };
         if response.clicked() || response.drag_started() {
             self.active = channel;
-        }
-        if pos.x < r.left() && !response.dragged() {
-            return;
         }
         let u = ((pos.x - r.left()) / r.width()).clamp(0., 1.) as f64;
         let v = ((r.bottom() - pos.y) / r.height()).clamp(0., 1.) as f64;
@@ -352,15 +414,23 @@ impl Scope {
                 if !modifiers.shift
                     && let Some(ab) = self.selection
                 {
-                    if let Some(i) = ab.iter().position(|m| {
-                        (m.time - first.time).abs() * r.width() as f64 / self.view.span < 6.
-                    }) {
-                        self.drag = Drag::Refine(i);
-                    } else if self.tuned
+                    let frequency_only = full_time(ab, self.info.len);
+                    let [da, db] = ab.map(|m| {
+                        if frequency_only {
+                            (m.freq - first.freq).abs() * r.height() as f64 / self.view.band
+                        } else {
+                            (m.time - first.time).abs() * r.width() as f64 / self.view.span
+                        }
+                    });
+                    // Keep the interior of even a narrow tuned band draggable.
+                    if self.tuned
+                        && (frequency_only || da.min(db) >= 6.)
                         && let Some(band) = self.band()
-                        && (first.freq - band.center).abs() <= band.width / 2.
+                        && (first.freq - band.center).abs() < band.width / 2.
                     {
                         self.drag = Drag::Tune(first.freq - band.center);
+                    } else if da.min(db) < 6. {
+                        self.drag = Drag::Refine(usize::from(db < da));
                     }
                 }
                 if matches!(self.drag, Drag::New) {
@@ -379,10 +449,14 @@ impl Scope {
                             mark.freq += delta;
                         }
                     }
+                    Drag::Refine(i) if full_time(*ab, self.info.len) => {
+                        ab[i].freq = self.cursor.freq
+                    }
+                    Drag::Refine(i) if full_band(*ab) => ab[i].time = self.cursor.time,
                     Drag::Refine(i) => ab[i] = self.cursor,
                     Drag::New => ab[1] = self.cursor,
                 }
-                if ab[0].freq == ab[1].freq {
+                if self.band().is_none() {
                     self.tuned = false;
                 }
             }
@@ -512,4 +586,101 @@ impl Scope {
             line(self.mode, ICE);
         }
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn axis_drags_keep_the_other_dimension_full_when_zoomed() {
+    let ctx = Context::default();
+    let info = sigmund_core::recording::Session::demo().describe();
+    let mut scope = Scope::new(info, Backend::new(&ctx, false, None).unwrap());
+    scope.view = View {
+        start: 1000.,
+        span: 800.,
+        low: -0.25,
+        band: 0.5,
+    };
+    let drag = |scope: &mut Scope, from: Pos2, to: Pos2| {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [
+            vec![Event::PointerMoved(from)],
+            vec![button(from, true)],
+            vec![Event::PointerMoved(to)],
+            vec![button(to, false)],
+        ] {
+            ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(876.);
+                    scope.navigator(ui);
+                    let (label, plot) = Rect::from_min_max(pos2(0., 50.), pos2(876., 250.))
+                        .split_left_right_at_x(76.);
+                    scope.frequency_axis(ui, Id::new("label"), label, 1);
+                    scope.interact(
+                        &ui.interact(plot, Id::new("plot"), Sense::click_and_drag()),
+                        plot,
+                        1,
+                    );
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+    };
+    // Start on the time ruler, drift into the plot, then refine B.
+    drag(&mut scope, pos2(676., 33.), pos2(276., 99.));
+    let ab = scope.selection.unwrap();
+    assert_eq!(sample_interval(ab), (1200, 1600));
+    assert_eq!([ab[0].freq, ab[1].freq], [-0.5, 0.5]);
+    assert_eq!(scope.view.start, 1000.);
+    assert_eq!(scope.band(), None);
+    drag(&mut scope, pos2(276., 150.), pos2(176., 200.));
+    let ab = scope.selection.unwrap();
+    assert_eq!(sample_interval(ab), (1100, 1600));
+    assert_eq!([ab[0].freq, ab[1].freq], [-0.5, 0.5]);
+
+    // Start on the channel label and refine the upper frequency edge.
+    scope.active = 0;
+    drag(&mut scope, pos2(40., 200.), pos2(120., 100.));
+    assert_eq!(scope.active, 1);
+    assert_eq!(
+        sample_interval(scope.selection.unwrap()),
+        (0, scope.info.len)
+    );
+    assert_eq!(scope.band().unwrap().width, 0.25);
+    drag(&mut scope, pos2(176., 100.), pos2(476., 150.));
+    assert_eq!(
+        sample_interval(scope.selection.unwrap()),
+        (0, scope.info.len)
+    );
+    assert_eq!(scope.band().unwrap().width, 0.125);
+
+    // The midpoint retunes even when both edges are within reach.
+    drag(&mut scope, pos2(40., 152.), pos2(50., 148.));
+    let narrow = scope.band().unwrap().width;
+    assert!((narrow - 0.01).abs() < 1e-6);
+    scope.tuned = true;
+    drag(&mut scope, pos2(476., 150.), pos2(476., 100.));
+    assert_eq!(scope.band().unwrap().width, narrow);
+    assert_eq!(scope.band().unwrap().center, 0.125);
+    drag(&mut scope, pos2(476., 98.), pos2(476., 75.));
+    assert!(scope.band().unwrap().width > narrow);
+    assert!(scope.band().unwrap().center > 0.125);
+
+    // The plot still selects rectangles and the overview bar still navigates.
+    scope.tuned = false;
+    scope.selection = None;
+    drag(&mut scope, pos2(276., 75.), pos2(676., 225.));
+    assert_eq!(sample_interval(scope.selection.unwrap()), (1200, 1600));
+    assert_eq!(scope.band().unwrap().width, 0.375);
+    drag(&mut scope, pos2(100., 10.), pos2(476., 33.));
+    assert_eq!(scope.view.start, scope.info.len as f64 / 2. - 400.);
+    assert_eq!(sample_interval(scope.selection.unwrap()), (1200, 1600));
 }

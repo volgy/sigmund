@@ -281,7 +281,8 @@ fn details(ui: &mut Ui, entry: &Entry, info: &Recording, doc: &Value, tab: &mut 
             ui.colored_label(
                 MUTED,
                 format!(
-                    "·   {samples} samples per channel   ·   {} stored",
+                    "·   {} samples per channel   ·   {} stored",
+                    sample_count(samples),
                     units(samples as f64 / info.rate, "s")
                 ),
             );
@@ -495,6 +496,15 @@ fn title(key: &str) -> String {
     .into()
 }
 
+fn number(key: &str, n: &serde_json::Number) -> String {
+    match key {
+        "core:sample_count" | "core:sample_start" | "core:offset" | "core:global_index" => {
+            n.as_u64().map_or_else(|| n.to_string(), sample_count)
+        }
+        _ => n.to_string(),
+    }
+}
+
 fn display(key: &str, value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
@@ -503,7 +513,7 @@ fn display(key: &str, value: &Value) -> String {
             "core:frequency" | "core:freq_upper_edge" | "core:freq_lower_edge" => {
                 axis_units(n.as_f64().unwrap(), "Hz", 0.001)
             }
-            _ => n.to_string(),
+            _ => number(key, n),
         },
         Value::Bool(v) => if *v { "Yes" } else { "No" }.into(),
         Value::Null => "Not specified".into(),
@@ -547,7 +557,7 @@ fn field(ui: &mut Ui, key: &str, value: &Value) {
         }
         let response = ui.add(Label::new(text).wrap().selectable(true));
         if let Some(n) = value.as_number() {
-            response.on_hover_text(n.to_string());
+            response.on_hover_text(number(key, n));
         }
     });
 }
@@ -555,6 +565,24 @@ fn field(ui: &mut Ui, key: &str, value: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sample_counts_and_indices_use_grouped_integers() {
+        assert_eq!(sample_count(0), "0");
+        assert_eq!(sample_count(999), "999");
+        assert_eq!(sample_count(1000), "1,000");
+        assert_eq!(sample_count(u64::MAX), "18,446,744,073,709,551,615");
+        let n = Value::from(12_345_678);
+        for key in [
+            "core:sample_count",
+            "core:sample_start",
+            "core:offset",
+            "core:global_index",
+        ] {
+            assert_eq!(display(key, &n), "12,345,678");
+        }
+        assert_eq!(display("custom:id", &n), "12345678");
+    }
 
     #[test]
     fn active_lane_opens_its_recording_and_late_replies_do_not_replace_it() {
