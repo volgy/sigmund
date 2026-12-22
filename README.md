@@ -28,6 +28,10 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 
 Linux packages are built on Ubuntu 24.04. The macOS bundle is ad hoc signed and has no Apple notarization. Windows binaries are unsigned.
 
+Desktop releases check GitHub for a newer stable version in the background at launch and every 24 hours. Relaunching within 24 hours reuses the last result. A gold dot beside the **sigmund** logo indicates an update. Click the logo to read the release notes or choose **Download update**. Your browser downloads the archive for your platform. Install it manually when ready.
+
+In **About Sigmund**, you can turn off automatic checks or use **Check for updates** at any time. Development builds only check on request. The web viewer and server do not check for updates.
+
 Launch the desktop viewer directly, or run `sigmund-server --library Lab=/path/to/recordings` and open [localhost:8080](http://localhost:8080). On macOS, after moving the app to Applications, use `/Applications/Sigmund.app/Contents/MacOS/sigmund-server`.
 
 The server image supports Linux amd64 and arm64. Mount the recording library read-only and make sure UID 10001 can read it.

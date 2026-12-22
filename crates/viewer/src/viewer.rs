@@ -6,6 +6,8 @@ mod metadata;
 mod plots;
 mod psd;
 mod selection;
+#[cfg(not(target_arch = "wasm32"))]
+mod updates;
 
 use crate::{
     backend::Backend,
@@ -25,6 +27,8 @@ pub(crate) const PAPER: Color32 = Color32::from_rgb(227, 236, 242);
 
 pub struct Viewer {
     about: Option<About>,
+    #[cfg(not(target_arch = "wasm32"))]
+    updates: updates::Updates,
     library: Library,
     gpu: Spectrogram,
     scope: Option<Scope>,
@@ -137,6 +141,8 @@ impl Viewer {
         Self {
             library: Library::new(ctx),
             about: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            updates: updates::Updates::new(),
             gpu: Spectrogram::new(cc.wgpu_render_state.as_ref().unwrap()),
             scope: None,
         }
@@ -171,11 +177,14 @@ impl About {
         }
         about
     }
+}
 
-    fn show(&mut self, ctx: &Context) -> bool {
-        if let Some(reply) = self.pending.as_mut().and_then(Backend::poll) {
-            self.pending = None;
-            self.server = Some(match reply {
+impl Viewer {
+    fn show_about(&mut self, ctx: &Context) {
+        let Some(about) = &mut self.about else { return };
+        if let Some(reply) = about.pending.as_mut().and_then(Backend::poll) {
+            about.pending = None;
+            about.server = Some(match reply {
                 Ok(Reply::BuildInfo(info)) => info,
                 _ => "Unavailable".into(),
             });
@@ -188,45 +197,61 @@ impl About {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 let mut text = format!("Sigmund {}", sigmund_core::BUILD);
-                if let Some(info) = &self.server {
+                if let Some(info) = &about.server {
                     text.push_str(&format!("\n\nServer {info}"));
                 }
                 ui.monospace(&text);
-                if self.pending.is_some() {
+                if about.pending.is_some() {
                     ui.spinner();
                 } else if ui.button("Copy build information").clicked() {
                     ctx.copy_text(text);
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                self.updates.show(ui);
             });
-        open
+        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.about = None;
+        }
     }
-}
 
-fn brand(ui: &mut Ui) -> bool {
-    let (r, logo) = ui.allocate_exact_size(vec2(33., 32.), Sense::click());
-    let p = ui.painter();
-    let at = |x, y| r.min + vec2(x, y);
-    let wave = (0..=24)
-        .map(|i| at(2. + i as f32 * 0.83, 12. - 4. * (i as f32 * 0.28).sin()))
-        .collect();
-    p.add(Shape::line(wave, Stroke::new(2.5, GOLD)));
-    p.add(Shape::line(
-        vec![at(1., 20.), at(20., 20.), at(25., 17.), at(30., 5.)],
-        Stroke::new(3.5, GOLD),
-    ));
-    for x in [5., 21.] {
-        p.line_segment([at(x, 20.), at(x, 26.)], Stroke::new(3., GOLD));
+    fn brand(&self, ui: &mut Ui) -> bool {
+        let (r, logo) = ui.allocate_exact_size(vec2(33., 32.), Sense::click());
+        let p = ui.painter();
+        let at = |x, y| r.min + vec2(x, y);
+        let wave = (0..=24)
+            .map(|i| at(2. + i as f32 * 0.83, 12. - 4. * (i as f32 * 0.28).sin()))
+            .collect();
+        p.add(Shape::line(wave, Stroke::new(2.5, GOLD)));
+        p.add(Shape::line(
+            vec![at(1., 20.), at(20., 20.), at(25., 17.), at(30., 5.)],
+            Stroke::new(3.5, GOLD),
+        ));
+        for x in [5., 21.] {
+            p.line_segment([at(x, 20.), at(x, 26.)], Stroke::new(3., GOLD));
+        }
+        p.circle_filled(at(22., 6.), 2.6, GOLD);
+        let name = ui.add(
+            Label::new(RichText::new("sigmund").size(22.).strong().color(PAPER))
+                .sense(Sense::click()),
+        );
+        let brand = logo | name;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(release) = self.updates.available() {
+            ui.painter()
+                .circle_filled(brand.rect.right_top() + vec2(5., 5.), 3.5, GOLD);
+            return brand
+                .on_hover_text(format!("Sigmund {} is available", release.version))
+                .clicked();
+        }
+        brand.on_hover_text("About Sigmund").clicked()
     }
-    p.circle_filled(at(22., 6.), 2.6, GOLD);
-    let name = ui.add(
-        Label::new(RichText::new("sigmund").size(22.).strong().color(PAPER)).sense(Sense::click()),
-    );
-    (logo | name).on_hover_text("About Sigmund").clicked()
 }
 
 impl eframe::App for Viewer {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.updates.poll(&ctx);
         if let Some(opened) = self.library.poll(&ctx) {
             self.gpu.clear();
             let mut next = Scope::new(opened.info, opened.backend);
@@ -264,7 +289,7 @@ impl eframe::App for Viewer {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if brand(ui) {
+                    if self.brand(ui) {
                         self.about = Some(About::new(&ctx, self.scope.as_ref()));
                     }
                     ui.add_space(10.);
@@ -370,11 +395,7 @@ impl eframe::App for Viewer {
                 });
         }
         self.library.dialog(&ctx);
-        if let Some(about) = &mut self.about
-            && (!about.show(&ctx) || ctx.input(|i| i.key_pressed(Key::Escape)))
-        {
-            self.about = None;
-        }
+        self.show_about(&ctx);
     }
 }
 
