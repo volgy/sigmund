@@ -27,6 +27,14 @@ Download the packages under **Artifacts** on the run page. Manual runs leave the
 
 Click the Sigmund logo or run `sigmund-server --version` to identify a build. A local checkout shows the version with a development suffix and commit ID. Tracked edits add `.dirty`. Archives without Git metadata fall back to the Cargo version.
 
+## Review the release notes
+
+Before tagging a stable release or pre-release, review the changes since the previous release and commit `release-notes/v<VERSION>.md` on the release branch. Include the full suffix for pre-releases. See [v0.5.0](release-notes/v0.5.0.md) for an example.
+
+Use one to six top-level Markdown bullets starting with `- ` or `* `. Keep the whole file within 200 words. Lead with what users can do or what changed for them. Mention any action needed to upgrade. Group related commits, skip internal churn, and link the full comparison on GitHub. Check the summary against the diff.
+
+The local release hook displays the committed notes for review during the preview. Both the hook and tagged CI reject missing notes, invalid bullet counts, excessive length and common placeholders. Review accuracy and wording before confirming the release. GitHub publishes the file from the tagged commit, including when resuming a draft. Development builds do not need notes.
+
 ## Publish a version
 
 Install Node.js 22 or newer and `cargo install cargo-release --version 1.1.7 --locked`. Use a clean, up-to-date branch with push access to origin. Preview first. The command with `--execute` updates Cargo.toml and Cargo.lock, commits, tags and pushes after confirmation. Publishing to crates.io is disabled.

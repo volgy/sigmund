@@ -67,6 +67,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: release-notes
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: package-*
@@ -81,10 +85,11 @@ jobs:
           flags=()
           if [[ "$KIND" == prerelease ]]; then flags+=(--prerelease --latest=false); fi
           tag=$GITHUB_REF_NAME
+          notes="release-notes/$tag.md"
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --verify-tag --draft --generate-notes --title "Sigmund $tag" "${flags[@]}"
+            gh release create "$tag" --verify-tag --draft --notes-file "$notes" --title "Sigmund $tag" "${flags[@]}"
           fi
           if [[ $(gh release view "$tag" --json isDraft --jq .isDraft) == true ]]; then
             gh release upload "$tag" --clobber *.zip *.tar.gz SHA256SUMS
-            gh release edit "$tag" --draft=false "${flags[@]}"
+            gh release edit "$tag" --draft=false --notes-file "$notes" "${flags[@]}"
           fi

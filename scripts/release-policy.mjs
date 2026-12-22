@@ -1,3 +1,11 @@
+export function validateNotes(text) {
+  const bullets = text.match(/^[-*] +\S/gm) ?? [];
+  if (bullets.length < 1 || bullets.length > 6 || text.trim().split(/\s+/).length > 200) {
+    throw Error('Write 1–6 change bullets (- or *) and keep the release notes within 200 words');
+  }
+  if (/\b(?:TODO|TBD|FIXME)\b/i.test(text)) throw Error('Replace placeholders in the release notes');
+}
+
 export function releaseKind(version, onMain) {
   const match = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(alpha|beta|rc)\.(?:0|[1-9]\d*))?$/.exec(version);
   if (!match) throw Error('Expected X.Y.Z with optional -alpha.N, -beta.N or -rc.N');

@@ -1,6 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { plan } from './release-policy.mjs';
+import { plan, validateNotes } from './release-policy.mjs';
+
+test('release notes contain a short list of changes', () => {
+  validateNotes('## Changes\n\n- Edit selection bounds.\n* Copy frequencies.\n');
+  validateNotes('- A change.\n'.repeat(6));
+  for (const notes of ['', '## Changes', '-   \nNext line', '- A change.\n'.repeat(7), '- ' + 'word '.repeat(200)]) {
+    assert.throws(() => validateNotes(notes), /bullets/);
+  }
+  assert.throws(() => validateNotes('- TODO: describe this change'), /placeholders/);
+});
 
 const sha = 'abcdef0123456789';
 test('development packages and images identify their commit on any branch', () => {
