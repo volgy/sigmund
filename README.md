@@ -12,7 +12,7 @@
 
 Sigmund is a Rust viewer for recorded complex I/Q. The native desktop and WebAssembly builds share an egui interface, a wgpu renderer and the same signal processing code.
 
-[Open Sigmund in your browser](https://volgy.github.io/sigmund/) to try **Array Demo** or analyze local SigMF recordings. Your files stay on your computer. For shared libraries, run `sigmund-server`.
+[Open Sigmund in your browser](https://volgy.github.io/sigmund/) to try the generated demos or analyze local SigMF recordings. Your files stay on your computer. For shared libraries, run `sigmund-server`.
 
 **Choose a recording and Sigmund selects the analysis engine.** Desktop files and personal S3 locations use a native worker thread. Browser files stay in a Web Worker. Recordings from server directories or S3 libraries use the server's Rust engine. The viewer receives recording details, spectral intensities and cursor results. If a server request fails, use **Retry**. There is no automatic fallback to transferring the recording.
 
@@ -72,7 +72,7 @@ cargo run --locked --release -p sigmund-server -- \
 
 Visit [localhost:8080](http://localhost:8080) and choose **Open**. Under **This computer**, choose **Open files…** or **Open folder in Files…** to analyze local recordings in a browser worker. Under **Server libraries**, select a library to browse its folders. Click a breadcrumb to go back, **Refresh** to reload, or **Load more** for another page.
 
-Use one `--library` per named directory or S3 prefix. Names must be unique. Without libraries, the web viewer runs with browser-local files and **Array Demo**. Everyone with server access can browse every configured library. The server rejects symbolic links and paths outside a library. Keep metadata, datasets and collection members together in one folder. Reopen a recording if it changes or the server evicts its session.
+Use one `--library` per named directory or S3 prefix. Names must be unique. Without libraries, the web viewer runs with browser-local files and generated demos. Everyone with server access can browse every configured library. The server rejects symbolic links and paths outside a library. Keep metadata, datasets and collection members together in one folder. Reopen a recording if it changes or the server evicts its session.
 
 Release binaries and the Docker image always serve the embedded viewer. Builds without `embed-web` serve `dist/` from the working directory when `dist/index.html` exists and otherwise run the analysis API alone. Keep configuration files and recordings outside `dist/`. After `trunk build --release`, run `cargo build --release --locked --workspace --features sigmund-server/embed-web` to embed the viewer. Rerun both commands after web changes. On macOS use `./macos/build.sh --features sigmund-server/embed-web` for the bundle.
 
@@ -148,9 +148,7 @@ Click the **sigmund** logo to view or copy build information. With a remote reco
 
 ## Browse recordings
 
-Use **Open…** (O) to choose a recording, manage S3 locations or open **Array Demo**. Press **Esc** to cancel without losing your place in **Files**.
-
-Choose **Array Demo** on the start screen or in **Open…** to generate eight channels, **Array Demo CH0** through **Array Demo CH7**. Hover over **FSK packet**, **Up-chirp**, or **Noise burst** to see what each annotation marks. Choose **All** to compare all eight channels.
+Use **Open…** (O) to choose a recording, manage S3 locations or generate a demo. Press **Esc** to cancel without losing your place in **Files**.
 
 Toggle the resizable **Files** sidebar with **B**. It starts hidden and follows the recordings you open until you choose a working folder.
 
@@ -159,6 +157,28 @@ To choose a working folder, select **Open folder in Files…** on your computer,
 Pick a folder, S3 location or server library. Each SigMF pair occupies one row. Collections appear separately. Click a recording or use **[** and **]** to step through the filtered recordings. The filter applies to loaded entries in the current folder. Use **Load more…** to extend the list. Click the up arrow or a breadcrumb to return to a parent. The browser keeps your place for the current session.
 
 Use **Locations** to switch sources. For a fresh browser-local folder selection, choose **Browse folder…** again.
+
+### Generated demos
+
+Choose a demo on the start screen or at the bottom of **Open…**. Each generates 100 ms of complex samples locally at 10 MS/s, centered on 915 MHz. All channels are visible. Hover over a label for details or press **M** to inspect the geometry and annotations.
+
+- **Signal Mix / Single Channel** separates each signal with a short noise-only gap. Decode the 2-FSK packet (2–22 ms), measure the up-chirp (25–40 ms), inspect BPSK phase reversals (43–57 ms), track six frequency hops (60–83 ms), then compare the down-chirp (86–98 ms).
+- **TDoA / Receiver Network** has four synchronized receivers at the corners of a 4.8 km × 3.6 km rectangle. Start with an isolated burst from A, B or C in the first 42 ms. Open **Delay & phase → TDoA** and compare the measured lags with the annotation using CH0 as reference.
+- **DF / Circular Array** has five receivers on a uniform circular array of radius 0.4 wavelengths at 915 MHz. CH0 is north and the remaining elements follow clockwise in 72° steps. Select **2–14 ms** or **84–96 ms** across the full bandwidth. In **Calibration**, compare the results against the injected receiver offsets below.
+
+| Relative to CH0 | CH1 | CH2 | CH3 | CH4 |
+|---|---:|---:|---:|---:|
+| Delay (samples) | +1.25 | −0.625 | +2.5 | −1.75 |
+| Phase at center | +32° | −48° | +105° | −76° |
+
+The common noise injection bypasses antenna geometry. Between injections, narrowband emitters A, B and C arrive from 25°, 145° and 270° clockwise from north. Select one emitter in **Synced phase** to inspect its phase pattern. Calibration is read-only. The displayed angles still include each channel's phase offset and the phase slope from its delay.
+
+Both multichannel demos include two overlaps. A and B use separate bands, so you can isolate each by selecting its frequency range. Later, C retunes to B’s band. Compare the **B + C** interval with the individual signals on either side.
+
+| Demo | A and B in separate bands | B and C in the same band |
+|---|---|---|
+| TDoA | 54–60 ms | 84–89 ms · Look for two competing correlation peaks. |
+| DF | 50–55 ms | 71–77 ms · Compare phase and correlation magnitude on CH2 and CH4. |
 
 ## Compare recordings
 
@@ -202,7 +222,7 @@ In **Edit bounds…**, choose time units (s, ms, µs, ns) and frequency units (H
 | M | Inspect SigMF metadata |
 | [ and ] | Previous or next recording while browsing |
 | F, Z, Backspace | Fit, focus selection, restore view |
-| 1–9 (0–7 in Array Demo), ↑ / ↓ | Select or cycle channels |
+| 1–9 (0–4 in demos), ↑ / ↓ | Select or cycle channels |
 | S | Solo the active channel or restore its group |
 | P, D | Toggle analysis and trace panels |
 

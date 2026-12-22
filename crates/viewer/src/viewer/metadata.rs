@@ -42,8 +42,18 @@ fn entries(info: &Recording, groups: &Groups, lanes: &[usize]) -> Result<Vec<Ent
             };
             result.push(Entry {
                 target: Lane(first),
-                name: info.channels[first].recording_stem().to_owned(),
-                channels: if n == 1 {
+                name: if info.is_demo() {
+                    info.name.clone()
+                } else {
+                    info.channels[first].recording_stem().to_owned()
+                },
+                channels: if info.is_demo() {
+                    if n == 1 {
+                        "CH0".into()
+                    } else {
+                        format!("CH0–{}", n - 1)
+                    }
+                } else if n == 1 {
                     format!("CH {:02}", first + 1)
                 } else {
                     format!("CH {:02}–{:02}", first + 1, first + n)
@@ -201,7 +211,9 @@ impl Dialog {
                     Icon::Info.paint(ui.painter(), r, ICE);
                     ui.label(RichText::new("Metadata").strong().size(19.));
                     ui.separator();
-                    let kind = if groups.len() > 1 {
+                    let kind = if info.is_demo() {
+                        "Generated demo"
+                    } else if groups.len() > 1 {
                         "Temporary set"
                     } else if groups
                         .first()
@@ -269,7 +281,11 @@ fn details(ui: &mut Ui, entry: &Entry, info: &Recording, doc: &Value, tab: &mut 
     } else {
         "sigmf-meta"
     };
-    let name = format!("{}.{ext}", entry.name);
+    let name = if info.is_demo() {
+        entry.name.clone()
+    } else {
+        format!("{}.{ext}", entry.name)
+    };
     ui.add(Label::new(RichText::new(&name).size(17.).color(PAPER)).truncate())
         .on_hover_text(name);
     if let Lane(first) = entry.target {
@@ -586,7 +602,8 @@ mod tests {
 
     #[test]
     fn active_lane_opens_its_recording_and_late_replies_do_not_replace_it() {
-        let mut info = sigmund_core::recording::Session::demo().describe();
+        let mut info = demo_recording();
+        info.key = "files".into();
         info.channels.truncate(4);
         let groups = [
             ("array.sigmf-collection".into(), 3),

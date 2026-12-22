@@ -408,7 +408,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn large_s3_psd_requires_approval_for_the_exact_selection() {
-        let mut info = sigmund_core::recording::Session::demo().describe();
+        let mut info = demo_recording();
         info.s3 = true;
         info.channels[0].frame_size = 32;
         info.channels[0].len = 10_000_000;
@@ -435,7 +435,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn switching_bands_does_not_change_the_averaging_interval() {
-        let info = sigmund_core::recording::Session::demo().describe();
+        let info = demo_recording();
         let backend = Backend::new(&Context::default(), false, None).unwrap();
         let mut scope = Scope::new(info, backend);
         let cursor = scope.psd_query().unwrap();

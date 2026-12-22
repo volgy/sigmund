@@ -1,8 +1,10 @@
 //! A frame contains one complex sample per lane. Session coordinates include
 //! collection start delays and gaps. File reads use stored frame positions.
+mod demo;
 mod timeline;
 use crate::storage::Input;
 use anyhow::{Context, Result, bail, ensure};
+pub use demo::Demo;
 use rustfft::num_complex::Complex32 as C;
 use sha2::{Digest, Sha256, Sha512};
 use sigmf::{collection::Collection, global::ExtensionDeclaration, meta::Metadata};
@@ -10,8 +12,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-
-pub const DEMO_NAME: &str = "Array Demo";
 
 #[derive(Clone, Copy, Debug)]
 pub struct Format {
@@ -497,96 +497,31 @@ impl Session {
     pub fn source(&self, ch: usize) -> &Source {
         &self.sources[self.channels[ch].0]
     }
-    pub fn demo() -> Arc<Self> {
-        use sigmf::{annotation::Annotation, capture::Capture, global::Global};
 
-        let len = 1 << 20;
-        let rate = 10e6;
-        let center = 915e6;
-        let mut rng = 173u32;
-        let mut noise = || {
-            rng ^= rng << 13;
-            rng ^= rng >> 17;
-            rng ^= rng << 5;
-            rng as i32 as f32 / i32::MAX as f32
-        };
-        let mut data = (0..8).map(|_| Vec::with_capacity(len)).collect::<Vec<_>>();
-        for i in 0..len {
-            let t = i as f64 / len as f64;
-            let tone = |f: f64| {
-                C::from_polar(
-                    1.,
-                    (std::f64::consts::TAU * f).rem_euclid(std::f64::consts::TAU) as f32,
-                )
-            };
-            let packet = (t * 12.).fract();
-            let chirp = (t * 3. + 0.31).fract();
-            let sweep = if chirp < 0.62 {
-                tone((0.48 * chirp - 0.44) * chirp * len as f64 / 3.) * 0.13
-            } else {
-                C::default()
-            };
-            let mut pulse = C::default();
-            if packet < 0.72 && (t * 69.).fract() < 0.84 {
-                let f = if (t * 47.).fract() < 0.5 {
-                    0.245
-                } else {
-                    0.205
-                };
-                pulse = tone(f * i as f64) * 0.16;
-            }
-            let carrier = tone(i as f64 * -0.075 + (t * 58.).sin() * 130.) * 0.017;
-            let wide = if (t * 5.).fract() > 0.77 {
-                tone(i as f64 * 0.35) * C::new(noise(), noise()) * 0.005
-            } else {
-                C::default()
-            };
-            for (ch, v) in data.iter_mut().enumerate() {
-                let a = ch as f32;
-                let z = sweep * C::from_polar(0.55 + 0.43 * a.cos(), a)
-                    + pulse * C::from_polar(0.63 + 0.33 * a.sin(), -a)
-                    + carrier
-                    + wide;
-                v.push(z + C::new(noise(), noise()) * (0.0012 + a * 0.0003));
-            }
-        }
-        // Mark one example of each event, using the same fractional time
-        // and frequency coordinates as the generator above.
-        let frame = |t: f64| (t * len as f64).ceil() as u64;
-        let event =
-            |start, end| Annotation::builder(frame(start)).sample_count(frame(end) - frame(start));
-        let annotations = vec![
-            event(1. / 12., 1.72 / 12.)
-                .frequency_range(center + 0.20 * rate, center + 0.25 * rate)
-                .label("FSK packet")
-                .comment("The signal switches between two tones, 2.05 and 2.45 MHz above center.")
-                .build()
-                .unwrap(),
-            event((1. - 0.31) / 3., (1.62 - 0.31) / 3.)
-                .frequency_range(center - 0.44 * rate, center + 0.16 * rate)
-                .label("Up-chirp")
-                .comment(
-                    "The frequency rises linearly. Compare the sweep strength across channels.",
-                )
-                .build()
-                .unwrap(),
-            event(3.77 / 5., 4. / 5.)
-                .label("Noise burst")
-                .comment("A short burst of broadband noise reaches all eight channels together.")
-                .build()
-                .unwrap(),
-        ];
+    fn synthetic(
+        demo: Demo,
+        rate: f64,
+        center: f64,
+        data: Vec<Vec<C>>,
+        annotations: Vec<sigmf::annotation::Annotation>,
+    ) -> Arc<Self> {
+        use sigmf::{capture::Capture, global::Global};
+        let name = demo.name();
+        let lanes = data.len();
+        let len = data[0].len();
+        debug_assert!(data.iter().all(|lane| lane.len() == len));
         let mut global = Global::new("1.2.6", "cf32_le".parse().unwrap());
+        global.set_description(demo.description().to_owned());
         global.set_sample_rate(rate);
-        global.set_num_channels(data.len() as u64);
+        global.set_num_channels(lanes as u64);
         let mut capture = Capture::new(0);
         capture.set_frequency(center);
         let source = Source {
             data: Data::Synthetic(data),
             fmt: Format::parse("cf32_le").unwrap(),
-            lanes: 8,
+            lanes,
             len: len as u64,
-            name: DEMO_NAME.into(),
+            name: name.into(),
             datatype: "cf32_le".into(),
             offset: 0,
             captures: vec![Segment {
@@ -600,15 +535,15 @@ impl Session {
             meta: Some(Metadata::new(global, annotations, vec![capture])),
         };
         Arc::new(Self {
-            name: DEMO_NAME.into(),
+            name: name.into(),
             sources: vec![source],
-            channels: (0..8).map(|i| (0, i)).collect(),
+            channels: (0..lanes).map(|i| (0, i)).collect(),
             len: len as u64,
             rate,
             key: String::new(),
             warning: String::new(),
             collection: None,
-            group_sizes: vec![8],
+            group_sizes: vec![lanes],
         })
     }
 }

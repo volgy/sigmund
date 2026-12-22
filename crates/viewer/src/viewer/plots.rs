@@ -612,7 +612,7 @@ fn nav_frame(ctx: &Context, scope: &mut Scope, events: Vec<Event>) {
 #[test]
 fn axis_drags_keep_the_other_dimension_full_when_zoomed() {
     let ctx = Context::default();
-    let info = sigmund_core::recording::Session::demo().describe();
+    let info = demo_recording();
     let mut scope = Scope::new(info, Backend::new(&ctx, false, None).unwrap());
     scope.view = View {
         start: 1000.,
@@ -691,10 +691,7 @@ fn axis_drags_keep_the_other_dimension_full_when_zoomed() {
 #[test]
 fn pan_locks_to_the_pressed_surface_without_editing_the_selection() {
     let ctx = Context::default();
-    let mut scope = Scope::new(
-        sigmund_core::recording::Session::demo().describe(),
-        Backend::new(&ctx, false, None).unwrap(),
-    );
+    let mut scope = Scope::new(demo_recording(), Backend::new(&ctx, false, None).unwrap());
     scope.select_region([1200., 1300.], [-0.1, 0.1]);
     scope.tuned = true;
     let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
@@ -758,10 +755,7 @@ fn pan_locks_to_the_pressed_surface_without_editing_the_selection() {
 #[test]
 fn wheel_zooms_around_the_pointer_on_the_requested_axis() {
     let ctx = Context::default();
-    let mut scope = Scope::new(
-        sigmund_core::recording::Session::demo().describe(),
-        Backend::new(&ctx, false, None).unwrap(),
-    );
+    let mut scope = Scope::new(demo_recording(), Backend::new(&ctx, false, None).unwrap());
     for (pos, modifiers, frequency) in [
         (pos2(276., 100.), Modifiers::NONE, false),
         (pos2(276., 100.), Modifiers::ALT, true),
@@ -806,10 +800,7 @@ fn wheel_zooms_around_the_pointer_on_the_requested_axis() {
 #[test]
 fn wheel_smoothing_stays_on_frequency_and_horizontal_scroll_pans_time() {
     let ctx = Context::default();
-    let mut scope = Scope::new(
-        sigmund_core::recording::Session::demo().describe(),
-        Backend::new(&ctx, false, None).unwrap(),
-    );
+    let mut scope = Scope::new(demo_recording(), Backend::new(&ctx, false, None).unwrap());
     scope.view.start = 1000.;
     scope.view.span = 800.;
     nav_frame(

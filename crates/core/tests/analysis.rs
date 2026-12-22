@@ -1,7 +1,11 @@
 use rustfft::num_complex::Complex32 as C;
 use serde_json::json;
 use sha2::{Digest, Sha512};
-use sigmund_core::{analysis::*, dsp::*, recording::Session};
+use sigmund_core::{
+    analysis::*,
+    dsp::*,
+    recording::{Demo, Session},
+};
 use std::fs;
 
 fn fixture(p: &std::path::Path, datatype: &str) -> anyhow::Result<std::sync::Arc<Session>> {
@@ -17,25 +21,177 @@ fn fixture(p: &std::path::Path, datatype: &str) -> anyhow::Result<std::sync::Arc
 }
 
 #[test]
-fn array_demo_shares_annotations_across_zero_based_channels() {
-    let session = Session::demo();
-    let info = session.describe();
-    assert!(info.is_demo());
-    assert_eq!(info.name, "Array Demo");
-    assert_eq!(info.channels.len(), 8);
-    for (i, channel) in info.channels.iter().enumerate() {
-        assert_eq!(channel.name, format!("Array Demo CH{i}"));
+fn demos_share_annotations_across_zero_based_channels() {
+    for (demo, lanes, events) in [
+        (Demo::Signals, 1, 10),
+        (Demo::Tdoa, 4, 8),
+        (Demo::Uca, 5, 10),
+    ] {
+        let session = demo.generate();
+        let info = session.describe();
+        assert!(info.is_demo());
+        assert_eq!(info.name, demo.name());
+        assert_eq!(info.channels.len(), lanes);
+        for (i, channel) in info.channels.iter().enumerate() {
+            assert_eq!(channel.name, format!("{} CH{i}", info.name));
+            assert_eq!(channel.captures[0].freq, Some(915e6));
+        }
+        let Reply::Annotations(tracks) =
+            session.analyze(Job::Annotations(1 << (lanes - 1))).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].channels, 0..lanes);
+        let Reply::Metadata { document, .. } = session
+            .analyze(Job::Metadata(MetadataTarget::Channel(0)))
+            .unwrap()
+        else {
+            panic!()
+        };
+        let doc: serde_json::Value = serde_json::from_str(&document).unwrap();
+        assert_eq!(doc["global"]["core:num_channels"], lanes);
+        assert!(doc["global"]["core:description"].is_string());
+        assert_eq!(doc["annotations"].as_array().unwrap().len(), events);
+        let items = &tracks[0].items;
+        assert_eq!(items.len(), events);
+        let overlaps = items
+            .windows(2)
+            .filter(|pair| pair[0].frames.end > pair[1].frames.start)
+            .count();
+        // Two simultaneous bands have separate labels. The co-channel
+        // section has a single B + C label between the isolated edges.
+        assert_eq!(overlaps, usize::from(lanes > 1));
+        for item in items {
+            assert!(!item.frames.is_empty() && item.frames.end <= info.len);
+            assert!(!item.label.is_empty() && !item.comment.is_empty());
+            if let Some((lo, hi)) = item.frequencies {
+                assert!(910e6 <= lo && lo < hi && hi <= 920e6);
+            } else {
+                assert_eq!(item.label, "Calibration");
+            }
+        }
     }
-    let Reply::Annotations(tracks) = session.analyze(Job::Annotations(1 << 7)).unwrap() else {
+}
+
+// Use the same selection and delay job as the UI, with a short window
+// inside each annotation to keep the test independent of the burst edges.
+fn measure_demo(session: &Session, item: &Annotation, target: usize) -> sigmund_core::delay::Delay {
+    let start = item.frames.start + 20_000;
+    assert!(start + 16384 <= item.frames.end);
+    let band = item.frequencies.map_or(
+        Band {
+            center: 0.,
+            width: 1.,
+        },
+        |(lo, hi)| Band {
+            center: ((lo + hi) * 0.5 - 915e6) / session.rate,
+            width: (hi - lo) / session.rate,
+        },
+    );
+    let Reply::Delay(d) = session
+        .analyze(Job::Delay(sigmund_core::delay::DelayRequest {
+            reference: 0,
+            target,
+            start,
+            end: start + 16384,
+            band,
+            max_lag: 334,
+        }))
+        .unwrap()
+    else {
         panic!()
     };
-    assert_eq!(tracks.len(), 1);
-    assert_eq!(tracks[0].channels, 0..8);
-    let items = &tracks[0].items;
-    assert_eq!(items.len(), 3);
-    for item in items {
-        assert!(!item.frames.is_empty() && item.frames.end <= info.len);
-        assert!(!item.label.is_empty() && !item.comment.is_empty());
+    d
+}
+
+#[test]
+fn tdoa_bursts_recover_the_station_range_differences() {
+    let session = Demo::Tdoa.generate();
+    let Reply::Annotations(tracks) = session.analyze(Job::Annotations(1)).unwrap() else {
+        panic!()
+    };
+    for item in &tracks[0].items {
+        let delays = match item.label.as_str() {
+            "B + C" => {
+                let d = measure_demo(&session, item, 1);
+                let [rival, magnitude] = d.rival.unwrap();
+                let mut lags = [d.samples, rival as f64];
+                lags.sort_by(f64::total_cmp);
+                assert!(
+                    (lags[0] + 136.675).abs() < 0.3 && (lags[1] - 5.589).abs() < 0.3,
+                    "{lags:?}"
+                );
+                assert!(magnitude > 0.4 && d.aligned.magnitude < 0.6);
+                continue;
+            }
+            "Source A" => [109.259, 135.019, 62.162],
+            "Source B" => [-136.675, -118.422, 6.117],
+            "Source C" => [5.589, -86.506, -97.599],
+            _ => panic!("unexpected source"),
+        };
+        for (i, expected) in delays.into_iter().enumerate() {
+            let d = measure_demo(&session, item, i + 1);
+            assert!(
+                (d.samples - expected).abs() < 0.02,
+                "{} CH{} measured {}",
+                item.label,
+                i + 1,
+                d.samples
+            );
+            assert!(d.aligned.magnitude > 0.97);
+        }
+    }
+}
+
+#[test]
+fn uca_injection_and_plane_waves_have_distinct_phase_models() {
+    let session = Demo::Uca.generate();
+    let Reply::Annotations(tracks) = session.analyze(Job::Annotations(1)).unwrap() else {
+        panic!()
+    };
+    for item in &tracks[0].items {
+        // Predicted target-minus-CH0 angles, including electronics and
+        // the phase slope at each emitter's actual baseband offset.
+        let angles = match item.label.as_str() {
+            "Calibration" => [32., -48., 105., -76.],
+            "A · 25°" => [112.29, 55.98, 58.88, -21.15],
+            "B · 145°" => [156.20, -127.84, -162.02, -22.64],
+            "C · 270°" if item.frequencies.unwrap().0 < 916e6 => {
+                [-141.07, -114.72, 117.72, 111.47]
+            }
+            "C · 270°" => [110.57, -60.94, -98.06, -96.97],
+            "B + C" => {
+                // The signals nearly agree on CH2 but largely cancel on CH4.
+                assert!(measure_demo(&session, item, 2).synced.magnitude > 0.95);
+                assert!(measure_demo(&session, item, 4).synced.magnitude < 0.6);
+                continue;
+            }
+            _ => panic!("unexpected emitter"),
+        };
+        for (i, expected) in angles.into_iter().enumerate() {
+            let d = measure_demo(&session, item, i + 1);
+            let phase = if item.frequencies.is_none() {
+                let delay = [1.25, -0.625, 2.5, -1.75][i];
+                assert!(
+                    (d.samples - delay).abs() < 0.005,
+                    "CH{} measured {}",
+                    i + 1,
+                    d.samples
+                );
+                &d.aligned
+            } else {
+                &d.synced
+            };
+            assert!(phase.magnitude > 0.98);
+            let angle = phase.radians.to_degrees();
+            assert!(
+                (angle - expected).abs() < 1.,
+                "{} CH{} measured {angle}°",
+                item.label,
+                i + 1
+            );
+        }
     }
 }
 

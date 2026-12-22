@@ -5,7 +5,7 @@ use crate::{
 };
 use eframe::egui::*;
 use sigmund_core::analysis::{Location, OpenSet, Page, Recording, Reply, Request};
-use sigmund_core::recording::DEMO_NAME;
+use sigmund_core::recording::Demo;
 
 mod members;
 #[cfg(not(target_arch = "wasm32"))]
@@ -132,6 +132,37 @@ fn server_enabled() -> bool {
         .is_some_and(|body| body.has_attribute("data-server"))
 }
 
+pub(crate) fn demo_choices(ui: &mut Ui) -> Option<Demo> {
+    section(ui, "GENERATED DEMOS");
+    let mut selected = None;
+    for (demo, icon, hint) in [
+        (
+            Demo::Signals,
+            Icon::Spectrum,
+            "Inspect FSK, chirps, BPSK and frequency hops one at a time.",
+        ),
+        (
+            Demo::Tdoa,
+            Icon::Trace,
+            "Compare arrival times from three sources at four synchronized receivers.",
+        ),
+        (
+            Demo::Uca,
+            Icon::Array,
+            "Calibrate five circular array channels with shared noise, then inspect three emitter bearings.",
+        ),
+    ] {
+        let tag = format!("{} CH", demo.channels());
+        if row(ui, icon, demo.name(), &tag, false)
+            .on_hover_text(hint)
+            .clicked()
+        {
+            selected = Some(demo);
+        }
+    }
+    selected
+}
+
 impl Library {
     pub fn new(_ctx: &Context) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
@@ -143,8 +174,8 @@ impl Library {
         Self::default()
     }
 
-    pub fn open_demo(&mut self, ctx: &Context) {
-        self.files.start(ctx, Request::Open(String::new()));
+    pub fn open_demo(&mut self, ctx: &Context, demo: Demo) {
+        self.files.start(ctx, Request::Demo(demo));
     }
 
     pub fn files_visible(&self) -> bool {
@@ -263,7 +294,7 @@ impl Library {
         if !self.visible
             && self.picker.is_none()
             && self.files.problem.is_some()
-            && matches!(self.files.last, Some(Request::Open(_)))
+            && matches!(self.files.last, Some(Request::Open(_) | Request::Demo(_)))
         {
             // A command-line recording can fail before either browser is visible.
             self.picker = Some(std::mem::take(&mut self.files));
@@ -322,7 +353,7 @@ impl Library {
             Window::new("Open recording")
                 .open(&mut visible)
                 .collapsible(false)
-                .default_size(vec2(540., 410.))
+                .default_size(vec2(540., 495.))
                 .min_width(320.)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
@@ -368,7 +399,7 @@ impl Browser {
         }
         self.opening = matches!(
             request,
-            Request::Open(_) | Request::OpenLibrary(_) | Request::OpenSet(_)
+            Request::Open(_) | Request::Demo(_) | Request::OpenLibrary(_) | Request::OpenSet(_)
         );
         self.last = Some(request.clone());
         #[cfg(target_arch = "wasm32")]
@@ -397,7 +428,9 @@ impl Browser {
             _ => None,
         };
         let local = library.is_some_and(|l| l.is_empty());
-        let server = cfg!(target_arch = "wasm32") && !local && !matches!(request, Request::Open(_));
+        let server = cfg!(target_arch = "wasm32")
+            && !local
+            && !matches!(request, Request::Open(_) | Request::Demo(_));
         #[cfg(not(target_arch = "wasm32"))]
         let storage = match library {
             Some(_) if local && matches!(request, Request::OpenSet(_)) => None,
@@ -959,8 +992,8 @@ impl Browser {
                 }
                 ui.add_space(8.);
                 ui.separator();
-                if row(ui, Icon::Array, DEMO_NAME, "8 CH", false).clicked() {
-                    *request = Some(Request::Open(String::new()));
+                if let Some(demo) = demo_choices(ui) {
+                    *request = Some(Request::Demo(demo));
                 }
             });
     }

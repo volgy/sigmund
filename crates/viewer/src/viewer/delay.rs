@@ -723,7 +723,7 @@ mod tests {
 
     #[test]
     fn visible_channels_and_selected_band_are_independent_of_trace_mode() {
-        let info = sigmund_core::recording::Session::demo().describe();
+        let info = demo_recording();
         let backend = Backend::new(&Context::default(), false, None).unwrap();
         let mut scope = Scope::new(info, backend);
         scope.visible = vec![0, 2, 3];

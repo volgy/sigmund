@@ -135,6 +135,7 @@ pub enum Request {
     Analyze { key: String, job: Job },
     BuildInfo,
     OpenSet(OpenSet),
+    Demo(crate::recording::Demo),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -353,21 +354,22 @@ impl Session {
             }
             Job::Metadata(target) => {
                 let document = match target {
-                    MetadataTarget::Collection => self.collection.as_deref(),
+                    MetadataTarget::Collection => self.collection.clone(),
                     MetadataTarget::Channel(ch) => {
                         let &(source, _) = self.channels.get(ch).context("Unknown channel")?;
-                        self.sources[source]
+                        let meta = self.sources[source]
                             .meta
                             .as_ref()
-                            .and_then(|meta| meta.original_bytes())
-                            .map(std::str::from_utf8)
-                            .transpose()?
+                            .context("Missing recording metadata")?;
+                        // Preserve file metadata verbatim. Generated demos have no original file.
+                        Some(match meta.original_bytes() {
+                            Some(bytes) => std::str::from_utf8(bytes)?.to_owned(),
+                            None => String::from_utf8(meta.to_vec()?)?,
+                        })
                     }
                 };
                 Ok(Reply::Metadata {
-                    document: document
-                        .context("No SigMF metadata for this selection")?
-                        .to_owned(),
+                    document: document.context("No SigMF metadata for this selection")?,
                     lanes: self.sources.iter().map(|s| s.lanes).collect(),
                 })
             }

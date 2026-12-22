@@ -81,26 +81,24 @@ impl Transport {
 fn local(session: &mut Option<Arc<Session>>, request: Request) -> anyhow::Result<Reply> {
     match request {
         Request::BuildInfo => Ok(Reply::BuildInfo(sigmund_core::BUILD.into())),
+        Request::Demo(demo) => {
+            let s = demo.generate();
+            let info = s.describe();
+            *session = Some(s);
+            Ok(Reply::Opened(info))
+        }
         Request::Open(path) => {
-            let s = if path.is_empty() {
-                Session::demo()
-            } else {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    Session::open(std::path::Path::new(&path))?
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    match web::open(&path) {
-                        Ok(s) => s,
-                        Err(e) => {
-                            let missing = web::missing(&path);
-                            if !missing.is_empty() {
-                                return Ok(Reply::Missing(missing));
-                            }
-                            return Err(e);
-                        }
+            #[cfg(not(target_arch = "wasm32"))]
+            let s = Session::open(std::path::Path::new(&path))?;
+            #[cfg(target_arch = "wasm32")]
+            let s = match web::open(&path) {
+                Ok(s) => s,
+                Err(e) => {
+                    let missing = web::missing(&path);
+                    if !missing.is_empty() {
+                        return Ok(Reply::Missing(missing));
                     }
+                    return Err(e);
                 }
             };
             let info = s.describe();

@@ -13,11 +13,11 @@ mod updates;
 
 use crate::{
     backend::Backend,
-    library::{Change, Library},
+    library::{Change, Library, demo_choices},
     render::Spectrogram,
 };
 use eframe::egui::*;
-use sigmund_core::{analysis::*, dsp::*, recording::DEMO_NAME};
+use sigmund_core::{analysis::*, dsp::*};
 
 pub const GOLD: Color32 = Color32::from_rgb(255, 183, 77);
 pub(crate) const ICE: Color32 = Color32::from_rgb(107, 222, 232);
@@ -326,8 +326,7 @@ impl eframe::App for Viewer {
                             if self.library.opening() {
                                 ui.spinner();
                             }
-                            if !s.info.is_demo()
-                                && !self.library.modal()
+                            if !self.library.modal()
                                 && self.about.is_none()
                                 && (action(ui, Icon::Info, "Metadata", s.metadata.is_some())
                                     .on_hover_text("Inspect the active recording (M)")
@@ -390,7 +389,7 @@ impl eframe::App for Viewer {
                 .frame(Frame::new().fill(DARK))
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
-                        ui.add_space((ui.available_height() * 0.5 - 40.).max(0.));
+                        ui.add_space((ui.available_height() * 0.5 - 120.).max(0.));
                         if self.library.opening() {
                             ui.spinner();
                         } else {
@@ -401,12 +400,18 @@ impl eframe::App for Viewer {
                                 self.library.show(&ctx);
                             }
                             ui.add_space(6.);
-                            if action(ui, Icon::Array, DEMO_NAME, false)
-                                .on_hover_text("Explore eight synthetic channels with annotations")
-                                .clicked()
-                            {
-                                self.library.open_demo(&ctx);
-                            }
+                            let width = ui.available_width().min(350.);
+                            ui.allocate_ui_with_layout(
+                                vec2(width, 0.),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    controls::inset().inner_margin(12).show(ui, |ui| {
+                                        if let Some(demo) = demo_choices(ui) {
+                                            self.library.open_demo(&ctx, demo);
+                                        }
+                                    });
+                                },
+                            );
                         }
                     });
                 });
@@ -466,7 +471,8 @@ impl Scope {
 
     fn new(info: Recording, backend: Backend) -> Self {
         let view = View::fit(info.len);
-        let visible = (0..info.channels.len().min(4)).collect();
+        let count = info.channels.len();
+        let visible = (0..if info.is_demo() { count } else { count.min(4) }).collect();
         let shared_center = shared_center(&info);
         Self {
             annotations: annotations::Overlays::default(),
@@ -1008,32 +1014,39 @@ fn axis_units(value: f64, unit: &str, tick_step: f64) -> String {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+fn demo_recording() -> Recording {
+    static INFO: std::sync::OnceLock<Recording> = std::sync::OnceLock::new();
+    INFO.get_or_init(|| sigmund_core::recording::Demo::Uca.generate().describe())
+        .clone()
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 
     #[test]
     fn absolute_frequency_requires_a_known_center_on_every_capture() {
-        let mut info = sigmund_core::recording::Session::demo().describe();
+        let mut info = demo_recording();
         assert_eq!(shared_center(&info), Some(915e6));
-        // Channel 7 is outside the initial four visible tracks.
-        info.channels[7].captures[0].freq = None;
+        // Check the last channel as well as the first.
+        info.channels[4].captures[0].freq = None;
         assert_eq!(shared_center(&info), None);
-        info.channels[7].captures[0].freq = Some(914e6);
+        info.channels[4].captures[0].freq = Some(914e6);
         assert_eq!(shared_center(&info), None);
-        let mut second = info.channels[7].captures[0].clone();
+        let mut second = info.channels[4].captures[0].clone();
         second.start = info.len / 2;
         second.stored = second.start;
-        info.channels[7].captures[0].end = second.start;
-        info.channels[7].captures[0].freq = Some(915e6);
-        info.channels[7].captures.push(second);
+        info.channels[4].captures[0].end = second.start;
+        info.channels[4].captures[0].freq = Some(915e6);
+        info.channels[4].captures.push(second);
         assert_eq!(shared_center(&info), None);
-        info.channels[7].captures[1].freq = Some(915e6);
+        info.channels[4].captures[1].freq = Some(915e6);
         assert_eq!(shared_center(&info), Some(915e6));
     }
 
     #[test]
     fn edits_preserve_measurements_and_reindex_visible_channels() {
-        let data = sigmund_core::recording::Session::demo().describe();
+        let data = demo_recording();
         let scope = |groups: Vec<usize>, delay: u64| {
             let mut info = data.clone();
             info.channels.truncate(groups.iter().sum());

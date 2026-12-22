@@ -33,7 +33,7 @@ try {
   // The viewer removes the loading indicator only after eframe starts.
   await page.locator('#scope').waitFor();
   await page.locator('#loading').waitFor({state: 'detached'});
-  assert.equal(await page.evaluate(() => window.workers), 0, 'startup must not load Array Demo');
+  assert.equal(await page.evaluate(() => window.workers), 0, 'startup must not generate any demo');
   async function openPicker() {
     await page.locator('#scope').focus();
     const discovery = !standalone && page.waitForResponse(r => r.url().endsWith('/api/v3/analysis'));

@@ -81,7 +81,7 @@ impl Library {
             Request::List(loc, token) => {
                 Ok(Reply::Page(self.roots.get(&loc)?.list(&loc.path, token)?))
             }
-            Request::Open(_) => anyhow::bail!("Use a configured library"),
+            Request::Open(_) | Request::Demo(_) => anyhow::bail!("Use a configured library"),
             Request::OpenLibrary(loc) => {
                 let mut session = self.roots.get(&loc)?.open(&loc.path)?;
                 let key = format!("{:?}/{:?}/{}", loc.library, loc.path, session.key);
