@@ -720,3 +720,71 @@ fn temporary_sets_use_collection_checks_and_keep_inputs_together() {
     assert!(open(&["array.sigmf-collection", "array.sigmf-collection"], false).is_err());
     assert!(open(&[], false).is_err());
 }
+
+#[test]
+fn delay_uses_the_selected_timeline_and_rejects_gaps_and_invalid_requests() {
+    use sigmund_core::delay::{DelayRequest, MAX_SAMPLES, Quality};
+    let dir = tempfile::tempdir().unwrap();
+    // Equal stored positions but different UTC starts. After timeline alignment
+    // the second impulse arrives five samples later with a quarter-turn rotation.
+    for (i, time) in ["00.000", "00.005"].iter().enumerate() {
+        let path = dir.path().join(format!("rx{i}"));
+        let meta = json!({
+            "global":{"core:version":"1.2.6","core:datatype":"ci8","core:sample_rate":1000},
+            "captures":[{"core:sample_start":0,"core:datetime":format!("2026-01-01T00:00:{time}Z")},
+                         {"core:sample_start":1000,"core:global_index":1100}],
+            "annotations":[]
+        });
+        fs::write(path.with_extension("sigmf-meta"), meta.to_string()).unwrap();
+        let mut data = vec![0u8; 4096];
+        data[2 * 400 + i] = 64;
+        data[2 * 50 + i] = 127;
+        fs::write(path.with_extension("sigmf-data"), data).unwrap();
+    }
+    let paths = [0, 1].map(|i| {
+        dir.path()
+            .join(format!("rx{i}.sigmf-meta"))
+            .to_string_lossy()
+            .into_owned()
+    });
+    let session = Session::resolve_set(&paths, true, sigmund_core::storage::Input::disk).unwrap();
+    let q = DelayRequest {
+        max_lag: 799,
+        reference: 0,
+        target: 1,
+        start: 100,
+        end: 900,
+        band: Band {
+            center: 0.,
+            width: 1.,
+        },
+    };
+    let Reply::Delay(d) = session.analyze(Job::Delay(q)).unwrap() else {
+        panic!()
+    };
+    assert!((d.samples - 5.).abs() < 0.001);
+    assert!((d.aligned.radians - std::f64::consts::FRAC_PI_2).abs() < 0.001);
+    assert_eq!(d.quality, Quality::Isolated);
+    for bad in [
+        DelayRequest { max_lag: 0, ..q },
+        DelayRequest { max_lag: 800, ..q },
+        DelayRequest { target: 2, ..q },
+        DelayRequest { reference: 1, ..q },
+        DelayRequest { start: 0, ..q },
+        DelayRequest { end: 1200, ..q },
+        DelayRequest {
+            end: MAX_SAMPLES + 101,
+            ..q
+        },
+        DelayRequest { end: 90, ..q },
+        DelayRequest {
+            band: Band {
+                center: 0.3,
+                width: 0.8,
+            },
+            ..q
+        },
+    ] {
+        assert!(session.analyze(Job::Delay(bad)).is_err());
+    }
+}

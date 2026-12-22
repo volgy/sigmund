@@ -182,6 +182,18 @@ impl Scope {
                     units((a.freq - b.freq).abs() * self.info.rate, "Hz"),
                 );
             });
+            ui.vertical_centered_justified(|ui| {
+                ui.spacing_mut().interact_size.y = 30.;
+                ui.add_enabled_ui(self.visible.len() >= 2, |ui| {
+                    if action(ui, Icon::Trace, "Delay & phase…", false)
+                        .on_hover_text("Compare visible channels within the selected time and band")
+                        .on_disabled_hover_text("Show at least two channels")
+                        .clicked()
+                    {
+                        self.delay = Some(delay::Dialog::new(self, [a, b]));
+                    }
+                });
+            });
             self.copy_selection(ui, [a, b]);
         }
         heading(ui, Icon::Channels, "CHANNELS");

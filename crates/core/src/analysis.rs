@@ -1,5 +1,6 @@
 //! The same requests run in-process, on a browser worker, or on a Sigmund server.
 use crate::{
+    delay::{Delay, DelayRequest},
     dsp::*,
     recording::{Segment, Session, Source},
 };
@@ -144,6 +145,8 @@ pub enum Job {
     Metadata(MetadataTarget),
     /// Bit mask of up to eight visible channels with uncached annotations.
     Annotations(u64),
+    Delay(DelayRequest),
+    DelayOverlap(DelayRequest),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -209,6 +212,7 @@ pub enum Reply {
         lanes: Vec<usize>,
     },
     Annotations(Vec<TrackAnnotations>),
+    Delay(Delay),
 }
 
 pub type Response = Result<Reply, String>;
@@ -325,6 +329,8 @@ impl Session {
 
     pub fn analyze(&self, job: Job) -> Result<Reply> {
         match job {
+            Job::Delay(q) => Ok(Reply::Delay(self.delay(q, false)?)),
+            Job::DelayOverlap(q) => Ok(Reply::Delay(self.delay(q, true)?)),
             Job::Annotations(mask) => {
                 ensure!(
                     (1..=8).contains(&mask.count_ones())

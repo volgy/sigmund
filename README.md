@@ -206,6 +206,33 @@ In **Edit bounds…**, choose time units (s, ms, µs, ns) and frequency units (H
 | S | Solo the active channel or restore its group |
 | P, D | Toggle analysis and trace panels |
 
+## Delay and phase
+
+Show at least two channels, mark the signal in time and frequency, then choose **Analysis → Selection → Delay & phase…**. The tool uses A–B and its frequency bounds regardless of the Trace band setting. It compares each visible channel with the active channel. Change **Reference** to compare a different set of pairs, or click a target channel to inspect its plots. All three views use the same data and leave the recording unchanged.
+
+- **TDoA** shows normalized cross-correlation magnitude over the searched lags. Positive delay means the target arrives later on the current timeline. Hover for samples, time and equivalent path difference. Include the event in both channels with room on either side. Clock offset contributes to the lag, and the strongest path may be a reflection.
+- **Calibration** zooms in on the peak and shows the phase remaining after removing the fitted delay and rotation. For array calibration, feed the same broadband noise to all receivers through known paths. Independent noise cannot establish a phase reference. Check for residual structure and repeat across time and frequency before trusting one correction for the entire recording.
+- **Synced phase** holds delay at zero. Use it to measure the phase relationships of an already synchronized array, even with a shared tone. The phasors show target phase relative to the reference and have length equal to the normalized zero-lag correlation magnitude. The plot shows phase by frequency group. A small resultant can mean weak correlation or phase cancellation across the band.
+
+Drag the lower-right corner to resize the dialog or double-click the grip to restore its size. On the correlation plot, scroll or pinch to zoom around the pointer and drag to pan. **Peak** zooms to the strongest match. **Fit** or a double-click restores the full searched range. Zooming uses the cached half-sample curve and leaves the results unchanged.
+
+**Max delay** limits the search in both directions for all targets in TDoA and Calibration. It defaults to ±10 km of path difference, rounded up to a whole sample and capped by the available lag range. Drag the slider or click the sample count to type an integer. Releasing the slider or confirming an edit reruns the analysis. **Full** selects the widest range allowed by the normalization. A peak at the chosen limit may be clipped. Widen the search to check for arrivals outside the range.
+
+**Δ path** is the signed one-way path difference in whole meters, approximating radio propagation in air by 299,792,458 m/s. Positive means a longer path to the target receiver. Clock, cable and receiver delays contribute too. The displayed precision does not establish ranging accuracy.
+
+For a delayed copy with constant complex gain, the target-minus-reference phase is **φ − 2πfτ** modulo 2π, with baseband offset *f* in Hz and delay *τ* in seconds. Calibration reports *φ* at the recording center, wrapped to ±180°. This includes any carrier phase from propagation. A narrow band far from the center makes this intercept sensitive to delay error. A single tone measures only the combined phase. Unknown or different tuning triggers a warning because equal offsets can correspond to different RF frequencies.
+
+Sigmund removes each channel's mean, zero-pads for the full linear lag range, and keeps the selected FFT bins of the target times the conjugate of the reference. It searches the magnitude at half-sample spacing and refines the best lag using the derivatives of the squared magnitude. The angle of the resulting complex sum gives the rotation without phase unwrapping. Each frequency plot groups complex values before taking their angle. Brighter dots indicate a larger group magnitude.
+
+In **TDoA**, choose how to normalize the correlation. Switching recalculates the search, so the winning lag, phase, rival and assessment can change. The dialog caches both sets of results for the current reference. Calibration and Synced phase always use Global.
+
+- **Global** (default) divides by a fixed factor from the full in-band energies. This works well for a burst captured completely on both channels. For a continuous signal, a large delay can reduce the peak because fewer samples match.
+- **Overlap** divides each integer-lag correlation by the geometric mean of the two energies inside that overlap, then interpolates the normalized curve for fractional delays. For a partial band, Sigmund filters both signals and trims them back to A–B before calculating these energies. The search requires at least 32 overlapping samples and suppresses constant or effectively silent tails. The plot reports overlap at the peak. Short matches can score high by chance, particularly in narrow bands.
+
+**Rival** is the strongest sampled magnitude inside the search range more than one inverse bandwidth from the coarse peak. The overview keeps the maximum per group of lags. The diagnostics are heuristics. A rival within 10% of the peak flags ambiguity, a peak below six times the RMS indicates weak contrast, and short matches are flagged below 32 samples in Global or 10% of A–B in Overlap. RMS uses the full lag range allowed by normalization so narrowing **Max delay** retains the same contrast reference. Fewer than six effective cross-spectrum bins suppress the joint estimate. An isolated peak alone cannot establish synchronization or a confidence interval.
+
+Select 64 to 1,048,576 samples within a single capture in each channel and at least two padded FFT bins. Larger selections require narrowing A–B to bound worker memory. S3 reads above an estimated 64 MiB require **Run analysis**. Close the dialog to stop further pairs.
+
 ## Analysis and scope
 
 The viewer supports up to 64 logical channels, displaying up to eight at a time. Collection members must share a sample rate. Amber lines indicate capture changes.

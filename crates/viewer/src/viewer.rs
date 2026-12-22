@@ -1,6 +1,7 @@
 pub(crate) mod controls;
 use controls::{Icon, action};
 mod annotations;
+mod delay;
 mod inspector;
 mod metadata;
 mod plots;
@@ -103,6 +104,7 @@ enum Drag {
 struct Scope {
     annotations: annotations::Overlays,
     metadata: Option<metadata::Dialog>,
+    delay: Option<delay::Dialog>,
     groups: Vec<(String, usize)>,
     remove: Option<usize>,
     info: Recording,
@@ -269,10 +271,9 @@ impl eframe::App for Viewer {
             self.scope = Some(next);
         }
         let typing = ctx.egui_wants_keyboard_input();
-        let modal = self
-            .scope
-            .as_ref()
-            .is_some_and(|s| s.metadata.is_some() || s.selection_editor.is_some());
+        let modal = self.scope.as_ref().is_some_and(|s| {
+            s.metadata.is_some() || s.selection_editor.is_some() || s.delay.is_some()
+        });
         if !modal && self.about.is_none() && !typing && !self.library.editing_location() {
             if ctx.input(|i| i.key_pressed(Key::O)) {
                 self.library.show(&ctx);
@@ -346,6 +347,7 @@ impl eframe::App for Viewer {
         }
         if let Some(s) = &mut self.scope {
             if !self.library.modal()
+                && s.delay.is_none()
                 && s.metadata.is_none()
                 && s.selection_editor.is_none()
                 && self.about.is_none()
@@ -357,6 +359,15 @@ impl eframe::App for Viewer {
             s.update(&mut self.gpu);
             s.draw(ui, &mut self.gpu);
             s.edit_selection(&ctx);
+            if let Some(mut dialog) = s.delay.take() {
+                if dialog.show(&ctx, s) {
+                    if dialog.pending() {
+                        s.backend.cancel();
+                    }
+                } else {
+                    s.delay = Some(dialog);
+                }
+            }
             if let Some(dialog) = &mut s.metadata
                 && dialog.show(&ctx, &s.info, &s.groups)
             {
@@ -454,6 +465,7 @@ impl Scope {
         Self {
             annotations: annotations::Overlays::default(),
             metadata: None,
+            delay: None,
             groups: vec![(String::new(), info.channels.len())],
             remove: None,
             shared_center,
@@ -586,6 +598,11 @@ impl Scope {
             && !self.backend.busy
         {
             dialog.receive(result, &self.info, &self.groups);
+        } else if let Some(dialog) = &mut self.delay
+            && dialog.pending()
+            && !self.backend.busy
+        {
+            dialog.receive(result);
         } else if let Some(result) = result {
             match result {
                 Ok(Reply::Image(tile, data)) if data.len() == WIDTH * HEIGHT => {
@@ -616,10 +633,12 @@ impl Scope {
                 _ => self.issue = Some("Invalid analysis response".into()),
             }
         }
-        if !self.backend.busy
-            && let Some(dialog) = &mut self.metadata
-        {
-            dialog.request(&mut self.backend, &self.info.key);
+        if !self.backend.busy {
+            if let Some(dialog) = &mut self.delay {
+                dialog.request(&mut self.backend, &self.info.key);
+            } else if let Some(dialog) = &mut self.metadata {
+                dialog.request(&mut self.backend, &self.info.key);
+            }
         }
     }
 
@@ -926,7 +945,7 @@ impl Scope {
                         return;
                     }
                 }
-                if !self.backend.busy && self.issue.is_none() {
+                if self.delay.is_none() && !self.backend.busy && self.issue.is_none() {
                     let probe = self.probe();
                     let psd = self.pending_psd();
                     if self.info.channels[self.active]

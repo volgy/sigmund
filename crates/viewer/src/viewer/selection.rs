@@ -2,7 +2,7 @@
 use super::*;
 
 // Only captures overlapping [start, end) determine the RF reference.
-fn channel_center(channel: &Channel, start: u64, end: u64) -> Result<f64, &'static str> {
+pub(super) fn channel_center(channel: &Channel, start: u64, end: u64) -> Result<f64, &'static str> {
     let caps = &channel.captures;
     let (i, first) =
         sigmund_core::recording::Segment::first_in(caps, start, end).ok_or("No samples")?;
