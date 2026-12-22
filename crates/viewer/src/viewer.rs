@@ -4,6 +4,7 @@ mod annotations;
 mod delay;
 mod inspector;
 mod metadata;
+mod navigation;
 mod plots;
 mod psd;
 mod selection;
@@ -55,6 +56,8 @@ impl View {
         self.span = self.span.clamp(16f64.min(len as f64), len as f64);
         self.start = self.start.clamp(0., len as f64 - self.span);
         self.band = self.band.clamp(HEIGHT as f64 / n as f64, 1.);
+        // Keep the displayed bounds aligned with the FFT bins requested for each tile.
+        self.low = (self.low * n as f64).round() / n as f64;
         self.low = self.low.clamp(-0.5, 0.5 - self.band);
     }
     fn zoom(&mut self, anchor: f64, factor: f64, len: u64) {
@@ -99,6 +102,7 @@ enum Drag {
     New,
     Refine(usize),
     Tune(f64),
+    Pan(View),
 }
 
 struct Scope {
@@ -128,6 +132,8 @@ struct Scope {
     tuned: bool,
     drag: Drag,
     wheel: f32,
+    frequency_scroll: bool,
+    nav_surface: navigation::Surface,
     trace: Option<Trace>,
     psd: Option<psd::Estimate>,
     approved: Option<PsdRequest>,
@@ -498,6 +504,8 @@ impl Scope {
             tuned: false,
             drag: Drag::New,
             wheel: 0.,
+            frequency_scroll: false,
+            nav_surface: Default::default(),
         }
     }
 
@@ -768,6 +776,7 @@ impl Scope {
     }
 
     fn draw(&mut self, ui: &mut Ui, gpu: &mut Spectrogram) {
+        let last_surface = std::mem::take(&mut self.nav_surface);
         Panel::bottom("status")
             .frame(
                 Frame::new()
@@ -795,12 +804,7 @@ impl Scope {
                             if self.backend.busy {
                                 ui.spinner();
                             }
-                            if ui.available_width() > 350. {
-                                ui.colored_label(
-                                    MUTED,
-                                    "Scroll to zoom   ·   Right-drag to pan   ·   Drag to select",
-                                );
-                            }
+                            last_surface.status(ui);
                         });
                     }
                 });
@@ -928,8 +932,10 @@ impl Scope {
                     }
                 });
                 self.view.clamp(self.info.len, self.cfg.n);
-                self.navigator(ui);
-                let missing = self.tracks(ui, gpu, ui.available_height());
+                let missing = self.tracks(ui, gpu);
+                if last_surface != self.nav_surface {
+                    ui.ctx().request_repaint();
+                }
                 if self.info.s3 {
                     let now = ui.input(|i| i.time);
                     if self.view != self.last_view {

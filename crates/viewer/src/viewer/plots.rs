@@ -1,4 +1,4 @@
-use super::*;
+use super::{navigation::Surface, *};
 
 const INLINE_BAND: f32 = 640.;
 const INLINE_CAPTION: f32 = 930.;
@@ -21,14 +21,17 @@ impl Scope {
         self.tuned = false;
     }
 
-    pub(super) fn navigator(&mut self, ui: &mut Ui) {
+    fn navigator(&mut self, ui: &mut Ui) -> Option<(Rect, Rect)> {
         let (id, r) = ui.allocate_space(vec2(ui.available_width(), 42.));
         let bar = Rect::from_min_max(r.min + vec2(76., 6.), r.max - vec2(0., 26.));
         if bar.width() <= 1. {
-            return;
+            return None;
         }
         let (overview, ticks) = r.split_top_bottom_at_y(bar.bottom() + 4.);
         let resp = ui.interact(overview, id, Sense::click_and_drag());
+        if resp.hovered() || resp.dragged() {
+            self.nav_surface = Surface::Overview;
+        }
         let total = self.info.len as f64;
         if let Some(pos) = resp.interact_pointer_pos() {
             self.view.start =
@@ -38,13 +41,22 @@ impl Scope {
         let ruler = ui
             .interact(ticks, id.with("time"), Sense::click_and_drag())
             .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal)
-            .on_hover_text("Drag to select a time interval across the full bandwidth");
-        if let Some(times) = drag_range(&ruler, |p| {
-            let u = ((p.x - bar.left()) / bar.width()).clamp(0., 1.);
-            self.view.start + u as f64 * self.view.span
-        }) {
+            .on_hover_text(
+                "Scroll to zoom time. Drag to select a time interval across the full bandwidth.",
+            );
+        if !self.navigate(&ruler, bar, Surface::Time)
+            && let Some(times) = drag_range(&ruler, |p| {
+                let u = ((p.x - bar.left()) / bar.width()).clamp(0., 1.);
+                self.view.start + u as f64 * self.view.span
+            })
+        {
             self.select_region(times, [-0.5, 0.5]);
         }
+        Some((r, bar))
+    }
+
+    fn paint_navigator(&self, ui: &Ui, r: Rect, bar: Rect) {
+        let total = self.info.len as f64;
         let p = ui.painter();
         p.rect_filled(bar, 5., LINE);
         let x = |t: f64| bar.left() + (t / total) as f32 * bar.width();
@@ -107,9 +119,12 @@ impl Scope {
             .interact(label, id, Sense::click_and_drag())
             .on_hover_and_drag_cursor(CursorIcon::ResizeVertical)
             .on_hover_text(
-                "Click to select this channel. Drag to select a band over the entire recording.",
+                "Scroll to zoom frequency. Click to select this channel. Drag to select a band over the entire recording.",
             );
-        if axis.clicked() || axis.drag_started() {
+        if self.navigate(&axis, label, Surface::Frequency) {
+            return;
+        }
+        if axis.clicked() || axis.drag_started_by(PointerButton::Primary) {
             self.active = channel;
         }
         if let Some(freqs) = drag_range(&axis, |p| {
@@ -120,17 +135,15 @@ impl Scope {
         }
     }
 
-    pub(super) fn tracks(
-        &mut self,
-        ui: &mut Ui,
-        gpu: &mut Spectrogram,
-        height: f32,
-    ) -> Option<Tile> {
+    pub(super) fn tracks(&mut self, ui: &mut Ui, gpu: &mut Spectrogram) -> Option<Tile> {
+        // Resolve all input before painting so even a drag on the last track
+        // updates every channel and the time ruler in the same frame.
+        let navigator = self.navigator(ui);
         let count = self.visible.len();
-        let h = (height / count as f32 - ui.spacing().item_spacing.y).max(12.);
-        let mut missing = None;
-        let mut preview = None;
-        for channel in self.visible.clone() {
+        let h = (ui.available_height() / count as f32 - ui.spacing().item_spacing.y).max(12.);
+        let mut tracks = Vec::with_capacity(count);
+        for i in 0..count {
+            let channel = self.visible[i];
             let (id, r) = ui.allocate_space(vec2(ui.available_width(), h));
             let (label, rect) = r.split_left_right_at_x(r.left() + 76.);
             if rect.width() <= 1. {
@@ -139,6 +152,14 @@ impl Scope {
             self.frequency_axis(ui, id.with("frequency"), label, channel);
             let response = ui.interact(rect, id, Sense::click_and_drag());
             self.interact(&response, rect, channel);
+            tracks.push((channel, r, label, rect, response));
+        }
+        if let Some((r, bar)) = navigator {
+            self.paint_navigator(ui, r, bar);
+        }
+        let mut missing = None;
+        let mut preview = None;
+        for (channel, r, label, rect, response) in tracks {
             let active = channel == self.active;
             let p = ui.painter_at(r);
             p.rect_filled(
@@ -360,44 +381,19 @@ impl Scope {
         else {
             return;
         };
-        if response.clicked() || response.drag_started() {
+        if self.navigate(response, r, Surface::Plot) {
+            return;
+        }
+        if response.clicked() || response.drag_started_by(PointerButton::Primary) {
             self.active = channel;
         }
         let u = ((pos.x - r.left()) / r.width()).clamp(0., 1.) as f64;
         let v = ((r.bottom() - pos.y) / r.height()).clamp(0., 1.) as f64;
-        let (scroll, zoom, modifiers) = response
-            .ctx
-            .input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers));
-        if response.hovered() {
-            if modifiers.alt {
-                self.wheel += scroll.y;
-                if self.wheel.abs() < 32. {
-                    return;
-                }
-                let direction = self.wheel;
-                self.wheel = 0.;
-                let old = self.view.band;
-                let factor = if direction > 0. { 0.5 } else { 2. };
-                self.view.band = (old * factor).clamp(HEIGHT as f64 / self.cfg.n as f64, 1.);
-                self.view.low += v * (old - self.view.band);
-                self.view.low = (self.view.low * self.cfg.n as f64).round() / self.cfg.n as f64;
-            } else {
-                let factor = (-scroll.y as f64 * 0.006).exp() / zoom as f64;
-                self.view.zoom(u, factor, self.info.len);
-                self.view.start -= scroll.x as f64 / r.width() as f64 * self.view.span;
-            }
-        }
-        if response.dragged_by(PointerButton::Secondary)
-            || (modifiers.command && response.dragged())
-        {
-            self.view.start -= response.drag_delta().x as f64 / r.width() as f64 * self.view.span;
-        }
-        self.view.clamp(self.info.len, self.cfg.n);
         self.cursor = Mark {
             time: (self.view.start + u * self.view.span).min((self.info.len - 1) as f64),
             freq: self.view.low + v * self.view.band,
         };
-        if response.dragged_by(PointerButton::Primary) && !modifiers.command {
+        if response.dragged_by(PointerButton::Primary) {
             if response.drag_started() {
                 let origin = response
                     .ctx
@@ -411,7 +407,7 @@ impl Scope {
                             * self.view.band,
                 };
                 self.drag = Drag::New;
-                if !modifiers.shift
+                if !response.ctx.input(|i| i.modifiers.shift)
                     && let Some(ab) = self.selection
                 {
                     let frequency_only = full_time(ab, self.info.len);
@@ -455,6 +451,7 @@ impl Scope {
                     Drag::Refine(i) if full_band(*ab) => ab[i].time = self.cursor.time,
                     Drag::Refine(i) => ab[i] = self.cursor,
                     Drag::New => ab[1] = self.cursor,
+                    Drag::Pan(_) => unreachable!("pan handled before selection"),
                 }
                 if self.band().is_none() {
                     self.tuned = false;
@@ -589,6 +586,29 @@ impl Scope {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+fn nav_frame(ctx: &Context, scope: &mut Scope, events: Vec<Event>) {
+    ctx.run_ui(
+        RawInput {
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            ui.set_width(876.);
+            let _ = scope.navigator(ui);
+            let (label, plot) =
+                Rect::from_min_max(pos2(0., 50.), pos2(876., 250.)).split_left_right_at_x(76.);
+            scope.frequency_axis(ui, Id::new("label"), label, 1);
+            scope.interact(
+                &ui.interact(plot, Id::new("plot"), Sense::click_and_drag()),
+                plot,
+                1,
+            );
+        },
+    )
+    .drop_without_applying_deltas();
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
 fn axis_drags_keep_the_other_dimension_full_when_zoomed() {
     let ctx = Context::default();
@@ -613,25 +633,7 @@ fn axis_drags_keep_the_other_dimension_full_when_zoomed() {
             vec![Event::PointerMoved(to)],
             vec![button(to, false)],
         ] {
-            ctx.run_ui(
-                RawInput {
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    ui.set_width(876.);
-                    scope.navigator(ui);
-                    let (label, plot) = Rect::from_min_max(pos2(0., 50.), pos2(876., 250.))
-                        .split_left_right_at_x(76.);
-                    scope.frequency_axis(ui, Id::new("label"), label, 1);
-                    scope.interact(
-                        &ui.interact(plot, Id::new("plot"), Sense::click_and_drag()),
-                        plot,
-                        1,
-                    );
-                },
-            )
-            .drop_without_applying_deltas();
+            nav_frame(&ctx, scope, events);
         }
     };
     // Start on the time ruler, drift into the plot, then refine B.
@@ -683,4 +685,166 @@ fn axis_drags_keep_the_other_dimension_full_when_zoomed() {
     drag(&mut scope, pos2(100., 10.), pos2(476., 33.));
     assert_eq!(scope.view.start, scope.info.len as f64 / 2. - 400.);
     assert_eq!(sample_interval(scope.selection.unwrap()), (1200, 1600));
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn pan_locks_to_the_pressed_surface_without_editing_the_selection() {
+    let ctx = Context::default();
+    let mut scope = Scope::new(
+        sigmund_core::recording::Session::demo().describe(),
+        Backend::new(&ctx, false, None).unwrap(),
+    );
+    scope.select_region([1200., 1300.], [-0.1, 0.1]);
+    scope.tuned = true;
+    let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    let cmd = Modifiers::MAC_CMD | Modifiers::COMMAND;
+    let plot = pos2(276., 100.);
+    let time = pos2(276., 33.);
+    let frequency = pos2(40., 100.);
+    use PointerButton::{Primary, Secondary};
+    for (from, button, modifiers, expected_start, expected_low) in [
+        (plot, Secondary, Modifiers::NONE, 900., -0.125),
+        (plot, Primary, cmd, 900., -0.125),
+        (plot, Primary, ctrl, 900., -0.125),
+        (time, Primary, ctrl, 900., -0.25),
+        (time, Secondary, Modifiers::NONE, 900., -0.25),
+        (frequency, Primary, cmd, 1000., -0.125),
+        (frequency, Secondary, Modifiers::NONE, 1000., -0.125),
+    ] {
+        scope.view = View {
+            start: 1000.,
+            span: 800.,
+            low: -0.25,
+            band: 0.5,
+        };
+        let to = from + vec2(100., 50.);
+        for events in [
+            vec![Event::PointerMoved(from)],
+            vec![
+                Event::ModifiersChanged(modifiers),
+                Event::PointerButton {
+                    pos: from,
+                    button,
+                    pressed: true,
+                    modifiers,
+                },
+            ],
+            vec![Event::PointerMoved(from + vec2(50., 25.))],
+            vec![
+                Event::ModifiersChanged(Modifiers::NONE),
+                Event::PointerMoved(to),
+            ],
+            vec![Event::PointerButton {
+                pos: to,
+                button,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        ] {
+            nav_frame(&ctx, &mut scope, events);
+        }
+        assert_eq!(scope.view.start, expected_start);
+        assert_eq!(scope.view.low, expected_low);
+        assert_eq!(scope.active, 0);
+        assert!(scope.tuned);
+        assert_eq!(sample_interval(scope.selection.unwrap()), (1200, 1300));
+        assert_eq!(scope.band().unwrap().center, 0.);
+        assert_eq!(scope.band().unwrap().width, 0.2);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn wheel_zooms_around_the_pointer_on_the_requested_axis() {
+    let ctx = Context::default();
+    let mut scope = Scope::new(
+        sigmund_core::recording::Session::demo().describe(),
+        Backend::new(&ctx, false, None).unwrap(),
+    );
+    for (pos, modifiers, frequency) in [
+        (pos2(276., 100.), Modifiers::NONE, false),
+        (pos2(276., 100.), Modifiers::ALT, true),
+        (pos2(276., 33.), Modifiers::NONE, false),
+        (pos2(276., 33.), Modifiers::ALT, false),
+        (pos2(40., 100.), Modifiers::NONE, true),
+    ] {
+        scope.view = View {
+            start: 1000.,
+            span: 800.,
+            low: -0.5,
+            band: 1.,
+        };
+        nav_frame(&ctx, &mut scope, vec![Event::PointerMoved(pos)]);
+        let wheel = |phase| Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0., 40.),
+            modifiers,
+            phase,
+        };
+        nav_frame(
+            &ctx,
+            &mut scope,
+            vec![wheel(TouchPhase::Start), wheel(TouchPhase::Move)],
+        );
+        if frequency {
+            assert_eq!(scope.view.band, 0.5);
+            assert_eq!(scope.view.low, -0.125);
+            assert_eq!((scope.view.start, scope.view.span), (1000., 800.));
+        } else {
+            assert!(scope.view.span < 800.);
+            assert!((scope.view.start + 0.25 * scope.view.span - 1200.).abs() < 1e-6);
+            assert_eq!((scope.view.low, scope.view.band), (-0.5, 1.));
+        }
+        nav_frame(&ctx, &mut scope, vec![wheel(TouchPhase::End)]);
+    }
+    assert_eq!(scope.active, 0);
+    assert!(scope.selection.is_none());
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn wheel_smoothing_stays_on_frequency_and_horizontal_scroll_pans_time() {
+    let ctx = Context::default();
+    let mut scope = Scope::new(
+        sigmund_core::recording::Session::demo().describe(),
+        Backend::new(&ctx, false, None).unwrap(),
+    );
+    scope.view.start = 1000.;
+    scope.view.span = 800.;
+    nav_frame(
+        &ctx,
+        &mut scope,
+        vec![Event::PointerMoved(pos2(476., 150.))],
+    );
+    // One mouse wheel notch spread over multiple frames, with Alt released immediately.
+    nav_frame(
+        &ctx,
+        &mut scope,
+        vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0., 1.),
+            modifiers: Modifiers::ALT,
+            phase: TouchPhase::Move,
+        }],
+    );
+    for _ in 0..20 {
+        nav_frame(&ctx, &mut scope, vec![]);
+    }
+    assert_eq!((scope.view.start, scope.view.span), (1000., 800.));
+    assert_eq!((scope.view.low, scope.view.band), (-0.25, 0.5));
+
+    nav_frame(
+        &ctx,
+        &mut scope,
+        vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(5., 0.),
+            modifiers: Modifiers::NONE,
+            phase: TouchPhase::Move,
+        }],
+    );
+    assert!((scope.view.start - 995.).abs() < 1e-5);
+    assert_eq!(scope.view.span, 800.);
+    assert_eq!((scope.view.low, scope.view.band), (-0.25, 0.5));
 }
