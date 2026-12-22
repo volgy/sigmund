@@ -1,5 +1,6 @@
 //! Pairwise delay and constant complex rotation on the shared sample timeline.
 use crate::{
+    analysis::Reply,
     dsp::Band,
     recording::{Segment, Session},
 };
@@ -16,6 +17,13 @@ pub const MAX_SAMPLES: u64 = 1 << 20;
 pub const MIN_SAMPLES: u64 = 64;
 /// Shorter matches are flagged in Global and excluded in Overlap.
 pub const MIN_OVERLAP: usize = 32;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Method {
+    Global,
+    Overlap,
+    Calibration,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DelayRequest {
@@ -53,6 +61,21 @@ pub struct Phase {
     pub groups: Vec<[f32; 2]>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Fit {
+    pub samples: f64,
+    pub phase: Phase,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Calibration {
+    /// Target / reference in-band RMS before energy normalization.
+    pub gain_db: f64,
+    pub coarse: Fit,
+    /// None when the slope is unidentifiable or outside the search range.
+    pub regression: Option<Fit>,
+}
+
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub enum Quality {
     Unresolved,
@@ -64,7 +87,7 @@ pub enum Quality {
 }
 
 impl Session {
-    pub(crate) fn delay(&self, q: DelayRequest, overlap: bool) -> Result<Delay> {
+    pub(crate) fn delay(&self, q: DelayRequest, method: Method) -> Result<Reply> {
         ensure!(q.reference != q.target, "Choose two different channels");
         let n = q.end.saturating_sub(q.start);
         ensure!(
@@ -105,7 +128,7 @@ impl Session {
                 read(b, &[y], j)?.pop().unwrap(),
             )
         };
-        estimate(reference, target, band, overlap, q.max_lag)
+        analyze_pair(reference, target, band, method, q.max_lag)
     }
 }
 
@@ -174,13 +197,14 @@ impl Energy {
     }
 }
 
-fn estimate(
+fn analyze_pair(
     mut x: Vec<C>,
     mut y: Vec<C>,
     band: Band,
-    overlap: bool,
+    method: Method,
     max_lag: usize,
-) -> Result<Delay> {
+) -> Result<Reply> {
+    let overlap = method == Method::Overlap;
     let n = x.len();
     // Padding to at least 2N-1 prevents a large delay wrapping to the other side.
     let m = (2 * n).next_power_of_two();
@@ -193,7 +217,8 @@ fn estimate(
         "Select more time or bandwidth to resolve the signal"
     );
     let mut weights = [None, None];
-    for (weight, data) in weights.iter_mut().zip([&mut x, &mut y]) {
+    let mut powers = [0.; 2];
+    for (i, data) in [&mut x, &mut y].into_iter().enumerate() {
         let mean = data
             .iter()
             .map(|&v| Complex64::new(v.re.into(), v.im.into()))
@@ -223,12 +248,13 @@ fn estimate(
                 }
                 data[n..].fill(C::default());
             }
-            *weight = Some(Energy::new(&data[..n]));
+            weights[i] = Some(Energy::new(&data[..n]));
         }
         fft.process(data);
         data.rotate_left(m / 2);
         let used = if overlap { 0..m } else { bins.clone() };
         let power = energy(&data[used.clone()]);
+        powers[i] = power;
         ensure!(
             power.is_finite() && power > 1e-12 * energy(data),
             "No usable energy in this band"
@@ -330,7 +356,7 @@ fn estimate(
     } else {
         Quality::Isolated
     };
-    Ok(Delay {
+    let delay = Delay {
         samples,
         aligned,
         synced,
@@ -341,7 +367,27 @@ fn estimate(
             .iter()
             .map(|z| ((z.norm() * u16::MAX as f32).round() as u16).to_be_bytes())
             .collect(),
-    })
+    };
+    if method != Method::Calibration {
+        return Ok(Reply::Delay(delay));
+    }
+    let coarse = Fit {
+        samples: lag(best),
+        phase: spectrum.phase(lag(best)),
+    };
+    let regression = if delay.quality == Quality::Unresolved {
+        None
+    } else {
+        spectrum.regress(&coarse, limit as f64)
+    };
+    Ok(Reply::Calibration(
+        delay,
+        Box::new(Calibration {
+            gain_db: 10. * (powers[1] / powers[0]).log10(),
+            coarse,
+            regression,
+        }),
+    ))
 }
 
 struct CrossSpectrum<'a> {
@@ -351,6 +397,43 @@ struct CrossSpectrum<'a> {
 }
 
 impl CrossSpectrum<'_> {
+    // After coarse alignment Y conj(X) has phase Δφ − ω Δd. Fit the
+    // small principal-angle residuals with equal weight per strong bin.
+    fn regress(&self, coarse: &Fit, limit: f64) -> Option<Fit> {
+        let threshold =
+            self.data.iter().map(|v| v.norm() as f64).sum::<f64>() / self.data.len() as f64;
+        let rotate = Complex64::from_polar(1., -coarse.phase.radians);
+        let (mut count, mut mean_w, mut mean_angle) = (0., 0., 0.);
+        let (mut variance, mut covariance) = (0., 0.);
+        for ((w, z), raw) in self.aligned(coarse.samples).zip(self.data) {
+            if f64::from(raw.norm()) < threshold {
+                continue;
+            }
+            let angle = (z * rotate).arg();
+            // Center online to retain precision for narrow off-center bands.
+            count += 1.;
+            let dw = w - mean_w;
+            mean_w += dw / count;
+            mean_angle += (angle - mean_angle) / count;
+            variance += dw * (w - mean_w);
+            covariance += dw * (angle - mean_angle);
+        }
+        if count < 2. || variance <= 0. {
+            return None;
+        }
+        let slope = covariance / variance;
+        let samples = coarse.samples - slope;
+        if !samples.is_finite() || samples.abs() > limit {
+            return None;
+        }
+        let intercept = coarse.phase.radians + mean_angle - slope * mean_w;
+        // Evaluate correlation and grouped spectrum at the fitted lag, but
+        // retain the regression intercept instead of the complex mean angle.
+        let mut phase = self.phase(samples);
+        phase.radians = intercept.sin().atan2(intercept.cos());
+        Some(Fit { samples, phase })
+    }
+
     // Restore signed baseband frequencies, including for off-center selections.
     fn aligned(&self, delay: f64) -> impl Iterator<Item = (f64, Complex64)> {
         let step = TAU / self.m as f64;
@@ -416,9 +499,21 @@ impl CrossSpectrum<'_> {
 mod tests {
     use super::*;
 
+    fn limited(x: Vec<C>, y: Vec<C>, band: Band, overlap: bool, limit: usize) -> Result<Delay> {
+        let method = if overlap {
+            Method::Overlap
+        } else {
+            Method::Global
+        };
+        let Reply::Delay(d) = analyze_pair(x, y, band, method, limit)? else {
+            unreachable!()
+        };
+        Ok(d)
+    }
+
     fn estimate(x: Vec<C>, y: Vec<C>, band: Band, overlap: bool) -> Result<Delay> {
         let max_lag = x.len() - 1;
-        super::estimate(x, y, band, overlap, max_lag)
+        limited(x, y, band, overlap, max_lag)
     }
 
     fn global(x: Vec<C>, y: Vec<C>, band: Band) -> Result<Delay> {
@@ -479,6 +574,56 @@ mod tests {
     }
 
     #[test]
+    fn regression_limits_the_influence_of_a_conflicting_tone() {
+        let mut x = noise(57);
+        let mut y = x.clone();
+        for (i, (a, b)) in x.iter_mut().zip(&mut y).enumerate() {
+            let tone = C::from_polar(0.4, (TAU * (i % 4) as f64 / 4.) as f32);
+            *a += tone;
+            *b += tone * C::from_polar(1., 1.);
+        }
+        let Reply::Calibration(d, c) = analyze_pair(x, y, FULL, Method::Calibration, 32).unwrap()
+        else {
+            panic!()
+        };
+        let fit = c.regression.unwrap();
+        assert!(d.samples.abs() > 0.04);
+        assert!(fit.samples.abs() < 0.005);
+        assert!(fit.phase.radians.abs() < 0.01);
+        assert!(fit.phase.magnitude < d.aligned.magnitude);
+        assert!((c.gain_db).abs() < 0.1);
+    }
+
+    #[test]
+    fn regression_preserves_dc_intercept_and_honors_lag_limit() {
+        let x: Vec<_> = (0..8192).map(|i| signal(i as f64)).collect();
+        let y: Vec<_> = (0..8192)
+            .map(|i| signal(i as f64 - 3.125) * C::from_polar(0.5, 3.12))
+            .collect();
+        let band = Band {
+            center: -0.2,
+            width: 0.4,
+        };
+        for (a, b, sign) in [(&x, &y, 1.), (&y, &x, -1.)] {
+            for limit in [3, 32] {
+                let Reply::Calibration(_, c) =
+                    analyze_pair(a.clone(), b.clone(), band, Method::Calibration, limit).unwrap()
+                else {
+                    panic!()
+                };
+                if limit == 3 {
+                    assert!(c.regression.is_none());
+                    continue;
+                }
+                let fit = c.regression.unwrap();
+                assert!((c.gain_db + sign * 6.0206).abs() < 0.03);
+                assert!((fit.samples - sign * 3.125).abs() < 0.01);
+                assert!((fit.phase.radians - sign * 3.12).abs() < 0.02);
+            }
+        }
+    }
+
+    #[test]
     fn overlap_matches_direct_local_energy_at_every_integer_lag() {
         let n = 175;
         let mut x = noise(16)[..n].to_vec();
@@ -523,13 +668,13 @@ mod tests {
             y[i + 23] += x[i] * 0.65;
         }
         for overlap in [false, true] {
-            let wide = super::estimate(x.clone(), y.clone(), FULL, overlap, 900).unwrap();
-            let narrow = super::estimate(x.clone(), y.clone(), FULL, overlap, 80).unwrap();
+            let wide = limited(x.clone(), y.clone(), FULL, overlap, 900).unwrap();
+            let narrow = limited(x.clone(), y.clone(), FULL, overlap, 80).unwrap();
             assert!((wide.samples - 600.).abs() < 0.05);
             assert!((narrow.samples - 23.).abs() < 0.05);
             assert!(narrow.rival.is_none_or(|r| r[0].abs() <= 80.));
             assert_eq!(narrow.curve, wide.curve[1640..=1960]);
-            let tiny = super::estimate(x.clone(), y.clone(), FULL, overlap, 1).unwrap();
+            let tiny = limited(x.clone(), y.clone(), FULL, overlap, 1).unwrap();
             assert!(tiny.samples.abs() <= 1.);
             assert_eq!(tiny.curve.len(), 5);
         }
@@ -540,7 +685,7 @@ mod tests {
         let x = noise(21);
         for overlap in [false, true] {
             let wide = estimate(x.clone(), x.clone(), FULL, overlap).unwrap();
-            let tight = super::estimate(x.clone(), x.clone(), FULL, overlap, 1).unwrap();
+            let tight = limited(x.clone(), x.clone(), FULL, overlap, 1).unwrap();
             assert_eq!(wide.peak_to_rms, tight.peak_to_rms);
             assert_eq!(tight.quality, Quality::Isolated);
             let mut y = x.clone();
@@ -551,7 +696,7 @@ mod tests {
                     y[i] = x[i.wrapping_add_signed(-10 * sign)]
                         + x[i.wrapping_add_signed(-11 * sign)] * 0.25;
                 }
-                let d = super::estimate(x.clone(), y.clone(), FULL, overlap, 10).unwrap();
+                let d = limited(x.clone(), y.clone(), FULL, overlap, 10).unwrap();
                 assert_eq!(d.samples, sign as f64 * 10.);
                 assert_eq!(d.quality, Quality::AtLimit);
             }

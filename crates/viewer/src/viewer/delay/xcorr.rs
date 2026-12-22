@@ -58,17 +58,24 @@ impl Plot {
         ui: &mut Ui,
         d: &Delay,
         rate: f64,
-        calibration: bool,
+        calibration: Option<CalibrationView>,
         bandwidth: f64,
         height: f32,
     ) {
         let limit = (d.curve.len() - 1) as f64 / 4.;
         let full = View::centered(0., 2. * limit, limit);
         let peak = View::centered(d.samples, 24. / bandwidth, limit);
-        let mut view = self.view.unwrap_or(if calibration { peak } else { full });
+        let mut view = self
+            .view
+            .unwrap_or(if calibration.is_some() { peak } else { full });
+        let best = [d.samples, d.aligned.magnitude];
+        let marker = match calibration {
+            None => Some(best),
+            Some(c) => c.fit(d).map(|(lag, phase)| [lag, phase.magnitude]),
+        };
         ui.horizontal(|ui| {
             ui.label(RichText::new("XCORR   /   |r|").size(11.).color(MUTED))
-                .on_hover_text("Gold marks the peak. A ring marks the rival.\nScroll to zoom, drag to pan, double-click to fit.");
+                .on_hover_text("Gold marks the estimated delay. A ring marks the rival peak.\nScroll to zoom, drag to pan, double-click to fit.");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .button("Fit")
@@ -118,15 +125,21 @@ impl Plot {
             )
         };
         let mut line: Vec<_> = self.points.iter().copied().map(pos).collect();
-        let best = [d.samples, d.aligned.magnitude];
         if plot.contains(pos(best)) {
             let tip = pos(best);
             let i = self.points.partition_point(|v| v[0] < best[0]);
             line.insert(i, tip);
+        }
+        if let Some(point) = marker.filter(|&point| point != best && plot.contains(pos(point))) {
+            let tip = pos(point);
+            let i = line.partition_point(|v| v.x < tip.x);
+            line.insert(i, tip);
+        }
+        p.add(Shape::line(line, Stroke::new(1.25, ICE)));
+        if let Some(tip) = marker.map(pos).filter(|&tip| plot.contains(tip)) {
             p.vline(tip.x, plot.y_range(), Stroke::new(1., GOLD));
             p.circle_filled(tip, 3.5, GOLD);
         }
-        p.add(Shape::line(line, Stroke::new(1.25, ICE)));
         if let Some(rival) = d.rival {
             let point = pos(rival.map(f64::from));
             if plot.contains(point) {
@@ -160,8 +173,10 @@ impl Plot {
                 ));
             } else {
                 let i = self.points.partition_point(|v| v[0] < view.lag(u));
-                let [lag, value] = if (pos(best).x - m.x).abs() <= 4. && plot.contains(pos(best)) {
-                    best
+                let [lag, value] = if let Some(point) = marker
+                    .filter(|&point| (pos(point).x - m.x).abs() <= 4. && plot.contains(pos(point)))
+                {
+                    point
                 } else {
                     *self.points[i.saturating_sub(1)..(i + 1).min(self.points.len())]
                         .iter()

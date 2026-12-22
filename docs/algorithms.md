@@ -1,0 +1,277 @@
+# Signal processing in Sigmund
+
+This reference defines the quantities Sigmund measures, their units and the assumptions behind them. The [viewer guide](../README.md#first-measurement) covers controls and workflows.
+
+- [Delay and phase](#delay-and-phase) · [Global and Overlap](#correlation-normalization) · [Fractional delay](#correlation-estimator) · [Phase regression](#phase-regression) · [Diagnostics](#peak-diagnostics)
+- [Spectra and time traces](#spectra-and-time-traces) · [Welch PSD](#welch-power-spectral-density) · [Selected band](#selected-band-and-time-traces)
+
+## Delay and phase
+
+### Signal model and signs
+
+Each pair consists of a reference $x[n]$ and a target $y[n]$ on the same sample timeline at $F_s$ samples/s. Over one measurement interval, assume
+
+$$
+y[n] = A e^{j\phi} x[n-d] + v[n], \qquad d = F_s \tau.
+$$
+
+Here $A>0$ is the amplitude ratio, $\phi$ is a fixed rotation, $\tau$ is delay in seconds and $v$ accounts for noise and model error. A fractional index denotes a sample of the delayed band-limited waveform. **Positive $d$ means the target arrives later.** Exchanging the channels reverses both signs in the ideal model.
+
+With the forward Fourier convention $e^{-j2\pi fn/F_s}$, a delay contributes a negative phase slope. For a delayed copy, ignoring noise and finite-record edges, the target times the conjugate of the reference gives
+
+$$
+Y(f)X^*(f) = A |X(f)|^2 e^{j(\phi-2\pi f\tau)}.
+$$
+
+Thus the observed angle is $\operatorname{wrap}(\phi-2\pi f\tau)$, where wrap returns the principal angle modulo $2\pi$. Frequency $f$ is the **signed offset in Hz from the recording center**. The intercept includes any propagation phase at that center. With this convention an ideal inverse correction would multiply $Y(f)$ by $A^{-1}e^{j2\pi f\tau-j\phi}$. All three panels are read-only.
+
+A single tone at $f_0$ constrains only $\phi-2\pi f_0\tau$. Many delay and phase pairs give the same observation. A wider spread of occupied frequencies helps distinguish the two parameters. In a narrow band centered far from zero, a delay error $\delta\tau$ can shift the inferred intercept by approximately $2\pi f_0\delta\tau$.
+
+### Worked example
+
+In the [DF / Circular Array demo](../README.md#generated-demos), CH1 relative to CH0 has $d=1.25$ at 10 MS/s and $\phi=32^\circ$. The delay is 125 ns, so the phase falls by 45° per MHz. Its +0.35 dB gain multiplies every complex sample by $10^{0.35/20}\approx 1.041$, preserving the phase and signal-to-noise ratio.
+
+| Baseband offset | Model phase | Wrapped phase | After delay compensation |
+|---:|---:|---:|---:|
+| −4 MHz | +212° | −148° | +32° |
+| −2 MHz | +122° | +122° | +32° |
+| 0 MHz | +32° | +32° | +32° |
+| +2 MHz | −58° | −58° | +32° |
+
+The zero-frequency row is the model intercept. The mean is removed before measurement, so there is no need for a usable DC bin. Selecting a band around +2 MHz still gives an intercept near +32°. Actually translating that band to a new recording center would change the intercept to −58°.
+
+**Zero lag** asks a different question. For a flat full-band cross-spectral magnitude, averaging the uncorrected complex phases gives
+
+$$
+r(0) \approx e^{j\phi}\int_{-1/2}^{1/2} e^{-j2\pi u d}\,du
+= e^{j\phi}\frac{\sin(\pi d)}{\pi d}.
+$$
+
+At 1.25 samples the real factor is about −0.180. The expected zero-lag angle is therefore near −148°, even though the fitted rotation is +32°. The negative sign comes from cancellation across the entire band. The matching angle at −4 MHz in the table is coincidental.
+
+### Measurement interval
+
+Use $N$ samples from A–B within one continuous capture per channel, with $64\le N\le 2^{20}$. Subtract each channel's own mean over this interval. Pad each record with zeros to the smallest power of two $M\ge 2N$. This leaves room for all $2N-1$ integer lags of the full-band linear correlation.
+
+Let $X_k,Y_k$ be the unscaled $M$-point DFTs, indexed by signed bins $-M/2\le k<M/2$. Define
+
+$$
+f_k = kF_s/M,\qquad \omega_k = 2\pi k/M,\qquad
+\mathcal{B} = \{k : f_{\mathrm{low}} \le f_k < f_{\mathrm{high}}\}.
+$$
+
+The selected band needs at least two padded bins. Each channel must retain more than $10^{-12}$ of its total spectral energy in the band, and the spectra must share energy. Delay analysis uses the selection directly, independently of the display FFT window, size and Trace filter.
+
+### Correlation normalization
+
+**Global** uses a fixed denominator over the selected band. Define the energy sums and normalized cross-spectrum by
+
+$$
+E_x=\sum_{k\in\mathcal{B}}|X_k|^2,\qquad
+E_y=\sum_{k\in\mathcal{B}}|Y_k|^2,\qquad
+C_k=\frac{Y_k X_k^*}{\sqrt{E_x E_y}}.
+$$
+
+The complex match at trial lag $s$ in samples is
+
+$$
+r(s)=\sum_{k\in\mathcal{B}} C_k e^{j\omega_k s}.
+$$
+
+The positive exponential compensates a late target. Cauchy–Schwarz gives $|r(s)|\le 1$. The denominator leaves the maximizing lag and phase unchanged. Calibration and Synced phase always use Global. Calibration also reports the pre-normalization level difference $\Delta G=10\log_{10}(E_y/E_x)$ in dB. This includes receiver noise and any unequal injection levels.
+
+For full bandwidth and integer $s$, the numerator in the equivalent time-domain expression sums $y[n+s]x^*[n]$ over valid pairs. Global counts each record's full energy in the denominator. A burst fully contained in both records can match almost perfectly at a large delay. For a continuous common signal of roughly constant power, only $N-|s|$ pairs contribute, so the expected peak is roughly $1-|s|/N$ at high SNR.
+
+**Overlap** changes the denominator with integer lag $\ell$. For a partial band, first keep only $\mathcal{B}$ in each padded spectrum, transform back, then retain just the original $N$ samples. Call the resulting finite records $a,b$. For full bandwidth these are the mean-subtracted records. With $I_\ell=\{n:0\le n<N,\ 0\le n+\ell<N\}$,
+
+$$
+r_{\mathrm{ov}}[\ell]=
+\frac{\sum_{n\in I_\ell} b[n+\ell]a^*[n]}
+{\sqrt{\left(\sum_{n\in I_\ell}|a[n]|^2\right)
+       \left(\sum_{n\in I_\ell}|b[n+\ell]|^2\right)}}.
+$$
+
+For example, two 1,000-sample records of the same stationary noise source separated by 400 samples share 600 samples. With negligible receiver noise, Global should peak near 0.6 and Overlap near 1. The larger score reflects a different denominator. Both measurements have the same 600 pairs as evidence.
+
+All three sums use the same finite data and retain the original mean removal. Short overlaps can give large chance matches. The score is set to zero for fewer than 32 pairs, a constant overlapping end on either channel, or a product of overlap energy fractions at most $10^{-12}$. The fractions are relative to each record's own total energy.
+
+Normalize **before** interpolation. Embed the integer-lag sequence in $M$ positions with negative lags indexed modulo $M$. Its forward DFT divided by $M$ supplies the coefficients in the same expression for $r(s)$, now over all signed bins. This interpolates the normalized curve. Interpolation can overshoot slightly, so sampled and reported magnitudes are capped at one.
+
+### Correlation estimator
+
+Both TDoA normalizations and Calibration start by finding the strongest magnitude on a half-sample grid. Frequency-domain zero padding gives this denser grid without adding independent observations. Let $L$ be the smaller of **Max delay** and the available radius ($N-1$ for Global, $N-32$ for Overlap). The coarse solution is
+
+$$
+d_0=\underset{s\in\{-L,-L+0.5,\ldots,L\}}{\arg\max}\ |r(s)|,
+\qquad \phi_0=\arg r(d_0).
+$$
+
+For fractional refinement maximize $Q(s)=|r(s)|^2$ locally. Define the complex moments $S_p(s)=\sum_k\omega_k^p C_k e^{j\omega_k s}$ using the coefficients for the chosen normalization. Since $r=S_0$, $r'=jS_1$ and $r''=-S_2$,
+
+$$
+Q'=-2\,\operatorname{Im}(S_0^* S_1),\qquad
+Q''=2\left(|S_1|^2-\operatorname{Re}(S_0^* S_2)\right).
+$$
+
+Starting at $d_0$, take up to four Newton steps $s\gets s-Q'/Q''$. Keep each iterate within both $d_0\pm0.25$ samples and the search interval. Stop for nonnegative curvature or a step below $10^{-7}$ sample in magnitude. The final lag is $\hat d$ and the rotation is $\hat\phi=\arg r(\hat d)$. This is a local refinement. A wrong coarse peak can survive it.
+
+### Phase regression
+
+The second Calibration estimator starts from the **same coarse solution** and removes its predicted rotation and slope. For each selected bin form
+
+$$
+\epsilon_k = \arg\left(C_k e^{j(\omega_k d_0-\phi_0)}\right)
+\approx (\phi-\phi_0) - \omega_k(d-d_0).
+$$
+
+Keep bins with $|C_k|$ at least the arithmetic mean magnitude over $\mathcal{B}$. Fit $\epsilon_k\approx a+b\omega_k$ with equal weight per retained bin. Using means over the retained bins,
+
+$$
+b=\frac{\sum_k(\omega_k-\bar\omega)(\epsilon_k-\bar\epsilon)}
+         {\sum_k(\omega_k-\bar\omega)^2},\qquad
+a=\bar\epsilon-b\bar\omega.
+$$
+
+The sign of the slope follows from the target-minus-reference convention.
+
+$$
+\hat d=d_0-b,\qquad \hat\phi=\operatorname{wrap}(\phi_0+a).
+$$
+
+The reported match is $|r(\hat d)|$. The phase comes from the intercept, even if $\arg r(\hat d)$ differs. The regression can leave the coarse half-sample cell. It is unavailable for an unresolved spectrum, fewer than two retained frequencies, zero frequency variance or a delay outside the search interval.
+
+There is no phase unwrapping. If the coarse peak is within a quarter sample of the true lag, the remaining delay term at Nyquist is at most 45°. Removing the initial rotation then usually keeps the residuals near zero for clean broadband data. Noise, multipath or a wrong peak can push angles across the branch cut, where ordinary least squares can be badly biased.
+
+### Why the estimates can disagree
+
+Write $C_k=A_k e^{j\theta_k}$. Maximizing correlation magnitude is equivalent to jointly maximizing
+
+$$
+\sum_k A_k\cos(\theta_k+\omega_k s-\psi)
+$$
+
+over lag $s$ and rotation $\psi$, since the best rotation is the argument of the sum. Near alignment, $\cos u\approx 1-u^2/2$. The correlation objective then behaves like a phase fit weighted by cross-spectrum magnitude. It handles wrapped angles naturally, but a strong coherent interferer can dominate the answer.
+
+Regression gives each retained bin equal weight. A few interfering lines can have much less influence, provided the coarse peak is still correct. Both estimators use the same initial search, so agreement alone cannot validate the calibration.
+
+### Residuals and synced phase
+
+For display, split the selected bins in frequency order into at most 192 contiguous groups. For group $g$, sum **complex values before taking angles**.
+
+$$
+Z_g(s)=\sum_{k\in g} C_k e^{j\omega_k s},\qquad
+e_g(s,\psi)=\operatorname{wrap}(\arg Z_g(s)-\psi).
+$$
+
+| View | Points | Gold line |
+|---|---|---|
+| Coarse | $e_g(d_0,\phi_0)$ | Selected fit relative to the coarse model, $\operatorname{wrap}(\hat\phi-\phi_0-\omega(\hat d-d_0))$ |
+| Final | $e_g(\hat d,\hat\phi)$ | Zero |
+| Synced phase | $\arg Z_g(0)$ | $\arg r(0)$ when the sum is large enough |
+
+Regression uses individual retained bins. The dots summarize **all** selected bins. Brightness increases with the square root of group magnitude relative to the strongest group. It measures the strength of the complex sum, which can fall through cancellation within the group. It has no statistical confidence interpretation.
+
+Synced phase applies no fitted corrections. Each phasor has angle $\arg r(0)$ and length $|r(0)|$. Magnitudes below 0.1 trigger a warning and the table suppresses angles below a magnitude of $10^{-6}$. A shared tone away from DC can yield a useful zero-lag phase even when the joint delay and phase estimate is unresolved.
+
+### Peak diagnostics
+
+The **Rival** is the largest sampled magnitude within the search range at a distance strictly greater than $F_s/B$ samples from $d_0$, where $B$ is the selected bandwidth in Hz. This guard approximates one inverse bandwidth in time. There may be no eligible rival.
+
+**Peak / RMS** divides the refined correlation peak by the root mean square of the half-sample magnitudes over the entire available lag range, including the peak. Changing **Max delay** restricts the search and rival candidates while keeping this denominator fixed. In Calibration, these diagnostics always refer to the correlation estimator.
+
+To flag concentration in very few frequencies, use the participation ratio of the cross-spectrum before lag-dependent normalization. For Overlap this uses the spectra of the filtered and trimmed records. The factor $N/M$ expresses the count on the original record's frequency grid.
+
+$$
+K_{\mathrm{eff}}=\frac{N}{M}\frac{\left(\sum_k|C_k|\right)^2}{\sum_k|C_k|^2}.
+$$
+
+The first applicable assessment wins.
+
+| Assessment | Condition |
+|---|---|
+| Unresolved | $K_{\mathrm{eff}}<6$. Suppress joint delay and phase. |
+| At limit | The user restricted the available range and the refined peak is within $10^{-7}$ sample of its boundary. |
+| Ambiguous | The rival reaches at least 90% of the refined peak. |
+| Weak | Peak / RMS is below 6. |
+| Short overlap | Fewer than 32 samples overlap, or less than 10% of the record overlaps in Overlap mode. |
+| Isolated peak | None of the preceding checks fired. |
+
+These thresholds are heuristics. A unique strong reflection can pass them. The signed path display rounds $299\,792\,458\,\hat d/F_s$ to whole meters, using the vacuum speed of light as an approximation for air. Clock offsets, cables and receiver latency all enter the same delay estimate.
+
+For array calibration, use a common source with known paths. An over-the-air signal can include the geometric phase differences needed for direction finding. A constant delay and rotation also assume stable relative clocks and a nearly linear phase response over the fitted band. Check for residual curvature, repeat the fit on a separate time interval and compare subbands. Fitting and inspecting the same interval gives an optimistic view of agreement.
+
+## Spectra and time traces
+
+### Spectrogram and cursor levels
+
+For complex IQ samples $z[n]=I[n]+jQ[n]$, the spectrogram and cursor use a windowed DFT. Let $K$ be the configured FFT length and $P$ the number of window samples. Normally $P=K$. The periodic windows use $\alpha_n=2\pi n/P$ and are normalized to unit sum.
+
+| Window | Unnormalized weight $u[n]$ |
+|---|---|
+| Rectangular | $1$ |
+| Hann | $0.5-0.5\cos\alpha_n$ |
+| Hamming | $0.54-0.46\cos\alpha_n$ |
+| Blackman | $0.42-0.5\cos\alpha_n+0.08\cos(2\alpha_n)$ |
+
+$$
+w[n]=\frac{u[n]}{\sum_m u[m]},\qquad
+Z_k=\sum_{n=0}^{P-1}w[n]z[n]e^{-j2\pi kn/K}.
+$$
+
+For one observed sample the weight is one. The signed bin spacing is $F_s/K$ Hz. A full-window, unit-amplitude complex sinusoid exactly on a bin gives $|Z_k|=1$ there, or 0 dBFS. A tone between bins spreads across the window response. No one-sided doubling is applied to complex IQ.
+
+The cursor uses a full-band window centered on the cursor sample and reads the nearest bin in $10\log_{10}|Z_k|^2$ dBFS, with a −200 dB floor. A spectrogram cell retains the **maximum linear power** over contributing bins and window positions before conversion to display intensity. The stored intensity has steps of $2/3$ dB from −160 to +10 dBFS. Peak retention, quantization and different window positions can all explain a discrepancy with the cursor.
+
+The usual hop is the FFT length times one minus the overlap fraction. When one time column spans more than eight hops, sparse preview advances by a column per transform. A brief event between windows may be missed. Windows crossing a capture edge use zeros outside that capture.
+
+### Welch power spectral density
+
+The spectrogram measures a bin level. The two-sided PSD estimates power **per hertz**. For window $m$ with unit-sum weights $w_m$, its equivalent noise bandwidth in Hz is
+
+$$
+B_{\mathrm{e},m}=F_s\sum_n w_m[n]^2.
+$$
+
+With $J$ windows, average the linear densities and then convert to dBFS/Hz.
+
+$$
+\widehat S_k=\frac{1}{J}\sum_{m=1}^{J}\frac{|Z_{m,k}|^2}{B_{\mathrm{e},m}},
+\qquad
+L_k=10\log_{10}\left(\max(\widehat S_k,10^{-24})\right).
+$$
+
+The rectangular window has bandwidth $F_s/K$ and a full periodic Hann window has bandwidth $1.5F_s/K$. For example, at 10 MS/s with a 2048-point Hann window, the bandwidth is about 7324 Hz. A unit-amplitude bin-centered tone therefore peaks at about −38.65 dBFS/Hz, while its cursor level is 0 dBFS.
+
+A useful scaling check follows from Parseval's identity. For one frame, summing density times bin spacing gives
+
+$$
+\sum_k \frac{|Z_k|^2}{B_{\mathrm{e}}}\frac{F_s}{K}
+=\frac{\sum_n w[n]^2 |z[n]|^2}{\sum_n w[n]^2}.
+$$
+
+Without A–B, use up to nine windows around the cursor, shifting inward at capture edges. With A–B, combine complete windows from each continuous capture interval, weighted equally per window across batches. Any samples left after the last complete window do not start another window. If an entire interval is shorter than $K$, taper its observed samples, zero-pad to $K$ and use the actual taper's bandwidth. Padding samples the spectrum more densely without improving the resolving power of the observed interval.
+
+### Selected band and time traces
+
+The Trace filter mixes the selected center to zero and applies a symmetric low-pass filter at the original sample rate. Write $u_c$ and $W$ for the selected center and bandwidth in cycles/sample. With $\operatorname{sinc}(t)=\sin(\pi t)/(\pi t)$ and $\operatorname{sinc}(0)=1$, the filter has radius $R=\min(\lceil 4/W\rceil,4096)$ and taps
+
+$$
+g[m]=W\operatorname{sinc}(Wm)\frac{1+\cos(\pi m/R)}{2},
+\qquad h[m]=\frac{g[m]}{\sum_{q=-R}^{R}g[q]},\qquad -R\le m\le R.
+$$
+
+The filtered sample at timeline index $n$ is
+
+$$
+z_b[n]=\sum_{m=-R}^{R} h[m]\,z[n-m]e^{-j2\pi u_c(n-m)}.
+$$
+
+Centering the filter preserves the sample timeline. Neighboring samples can come from outside A–B within the same capture. Missing neighbors beyond a capture edge contribute zero. The finite filter has a transition band, especially relevant when the radius reaches its cap. The PSD axis maps offsets back to the selected center and crops the display. Bin spacing stays $F_s/K$.
+
+For the raw or filtered sequence $q[n]$, I and Q are its real and imaginary parts, amplitude is $|q[n]|$ and phase is $\arg q[n]$. The frequency trace represents the one-sample phase increment
+
+$$
+f_{\mathrm{inst}}[n]=\frac{F_s}{2\pi}\arg\left(q[n]q^*[n-1]\right).
+$$
+
+This is a wrapped frequency relative to the current trace center. Near amplitude nulls the phase can be unstable. The first trace sample has no predecessor and uses zero increment. For display, each horizontal group retains the signed value of greatest absolute magnitude. I, Q and amplitude are scaled to their respective displayed peaks. Phase and phase increment use the fixed range from $-\pi$ to $\pi$.

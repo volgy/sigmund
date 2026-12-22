@@ -7,6 +7,11 @@ const DELAY: &str = "Target arrival time minus reference arrival time, including
 const PATH: &str = "One-way path difference in air. Positive means a longer target path.";
 const PHASE: &str = "Target minus reference at baseband DC after removing the fitted delay.";
 const PEAK: &str = "Highest |r| in range. Values near 1 indicate a close match.";
+const EQUIVALENT: &str = "Equivalent distance in air. Receiver delays also contribute.";
+const GAIN: &str =
+    "Target RMS relative to reference in the selected band. Positive dB means stronger.";
+const MATCH: &str = "Correlation magnitude at the estimated delay. A dominant tone can bias it.";
+const NO_FIT: &str = "Phase fit unavailable. Check the bandwidth and Max delay.";
 const RIVAL: &str = "Strongest match outside ±1/bandwidth of the peak. Compare their heights.";
 const CONTRAST: &str = "Peak ÷ RMS over all valid lags. A higher ratio means more contrast.";
 const ASSESSMENT: &str = "Reliability checks. Even an isolated peak can be a reflection.";
@@ -27,6 +32,20 @@ const DELAY_COLUMNS: &[(&str, &str)] = &[
     ("PEAK / RMS", CONTRAST),
     ("ASSESSMENT", ASSESSMENT),
 ];
+const CALIBRATION_COLUMNS: &[(&str, &str)] = &[
+    ("TARGET", TARGET),
+    ("SAMPLES", SAMPLES),
+    ("DELAY", DELAY),
+    ("Δ PATH", EQUIVALENT),
+    ("PHASE", PHASE),
+    ("Δ GAIN", GAIN),
+    ("|r(d)|", MATCH),
+    ("PEAK / RMS", CONTRAST),
+    (
+        "ASSESSMENT",
+        "Checks the correlation peak. An isolated peak alone cannot validate calibration.",
+    ),
+];
 const SYNCED_COLUMNS: &[(&str, &str)] = &[
     ("TARGET", TARGET),
     ("PHASE", ZERO_PHASE),
@@ -40,11 +59,14 @@ pub(super) fn show(
     scope: &Scope,
     rows: &[Row],
     focus: &mut usize,
-    norm: Normalization,
+    norm: Method,
     synced: bool,
+    estimator: Estimator,
 ) {
     let columns = if synced {
         SYNCED_COLUMNS
+    } else if norm == Method::Calibration {
+        CALIBRATION_COLUMNS
     } else {
         DELAY_COLUMNS
     };
@@ -53,7 +75,7 @@ pub(super) fn show(
         ScrollArea::horizontal().show(ui, |ui| {
             ui.spacing_mut().interact_size.y = 23.;
             let spacing = ((ui.available_width() - 760.) / 8.).clamp(9., 38.);
-            Grid::new(("pairs", synced))
+            Grid::new(("pairs", synced, norm as usize))
                 .spacing(vec2(spacing, 3.))
                 .min_col_width(62.)
                 .show(ui, |ui| {
@@ -68,7 +90,9 @@ pub(super) fn show(
                             .on_hover_text(format!("{}\n{TARGET}", scope.info.channels[ch].name));
                         match &row.results[norm as usize] {
                             Some(Ok(d)) if synced => synced_row(ui, &d.synced),
-                            Some(Ok(d)) => delay_row(ui, d, scope.info.rate),
+                            Some(Ok(d)) => {
+                                delay_row(ui, d, scope.info.rate, row.view(norm, estimator));
+                            }
                             Some(Err(e)) => {
                                 ui.colored_label(GOLD, "Unavailable").on_hover_text(e);
                             }
@@ -110,33 +134,59 @@ fn synced_row(ui: &mut Ui, p: &Phase) {
     );
 }
 
-fn delay_row(ui: &mut Ui, d: &Delay, rate: f64) {
+fn delay_row(ui: &mut Ui, d: &Delay, rate: f64, cal: Option<CalibrationView>) {
     let (label, reason) = assessment(&d.quality);
-    if d.quality == Quality::Unresolved {
+    let fit = match cal {
+        _ if d.quality == Quality::Unresolved => None,
+        Some(c) => c.fit(d),
+        _ => Some((d.samples, &d.aligned)),
+    };
+    let missing = if d.quality == Quality::Unresolved {
+        reason
+    } else {
+        NO_FIT
+    };
+    if let Some((samples, phase)) = fit {
+        ui.monospace(format!("{samples:+.4}"))
+            .on_hover_text(SAMPLES);
+        ui.monospace(axis_units(samples / rate, "s", 0.0001 / rate))
+            .on_hover_text(DELAY);
+        ui.monospace(meters(samples / rate))
+            .on_hover_text(if cal.is_some() { EQUIVALENT } else { PATH });
+        ui.monospace(format!("{:+.2}°", phase.radians.to_degrees()))
+            .on_hover_text(PHASE);
+    } else {
         for _ in 0..4 {
-            ui.monospace("—").on_hover_text(reason);
+            ui.monospace("—").on_hover_text(missing);
+        }
+    }
+    if let Some(c) = cal {
+        ui.monospace(format!("{:+.2} dB", c.data.gain_db))
+            .on_hover_text(GAIN);
+        if let Some((_, phase)) = fit {
+            ui.monospace(format!("{:.4}", phase.magnitude))
+                .on_hover_text(MATCH);
+        } else {
+            ui.monospace("—").on_hover_text(missing);
         }
     } else {
-        ui.monospace(format!("{:+.4}", d.samples))
-            .on_hover_text(SAMPLES);
-        ui.monospace(axis_units(d.samples / rate, "s", 0.0001 / rate))
-            .on_hover_text(DELAY);
-        ui.monospace(meters(d.samples / rate)).on_hover_text(PATH);
-        ui.monospace(format!("{:+.2}°", d.aligned.radians.to_degrees()))
-            .on_hover_text(PHASE);
-    }
-    ui.monospace(format!("{:.3}", d.aligned.magnitude))
-        .on_hover_text(PEAK);
-    if let Some([lag, value]) = d.rival {
-        let time = lag_label(lag as f64, rate, 0.1);
-        ui.monospace(format!("{value:.3}"))
-            .on_hover_text(format!("{lag:+.1} samples   ·   {time}\n{RIVAL}"));
-    } else {
-        ui.monospace("—")
-            .on_hover_text("No lag in range is more than 1/bandwidth from the peak.");
+        ui.monospace(format!("{:.3}", d.aligned.magnitude))
+            .on_hover_text(PEAK);
+        if let Some([lag, value]) = d.rival {
+            let time = lag_label(lag as f64, rate, 0.1);
+            ui.monospace(format!("{value:.3}"))
+                .on_hover_text(format!("{lag:+.1} samples   ·   {time}\n{RIVAL}"));
+        } else {
+            ui.monospace("—")
+                .on_hover_text("No lag in range is more than 1/bandwidth from the peak.");
+        }
     }
     ui.monospace(format!("{:.1}×", d.peak_to_rms))
-        .on_hover_text(CONTRAST);
+        .on_hover_text(format!("{CONTRAST}\nPeak   {:.5}", d.aligned.magnitude));
+    if fit.is_none() && d.quality != Quality::Unresolved {
+        ui.colored_label(GOLD, "No fit").on_hover_text(NO_FIT);
+        return;
+    }
     let color = if d.quality == Quality::Isolated {
         ICE
     } else {

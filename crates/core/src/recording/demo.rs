@@ -314,26 +314,28 @@ fn tdoa(data: &mut [Vec<C>], notes: &mut Vec<Annotation>, rng: &mut Noise) {
     });
 }
 
-// Baseband receiver errors, relative to CH0, in samples and degrees.
-const RECEIVERS: [(f64, f64); 5] = [
-    (0., 0.),
-    (1.25, 32.),
-    (-0.625, -48.),
-    (2.5, 105.),
-    (-1.75, -76.),
+// Receiver delay (samples), phase (degrees) and gain (dB) relative to CH0.
+const RECEIVERS: [(f64, f64, f64); 5] = [
+    (0., 0., 0.),
+    (1.25, 32., 0.35),
+    (-0.625, -48., -0.60),
+    (2.5, 105., 0.80),
+    (-1.75, -76., -0.25),
 ];
 
 fn uca(data: &mut [Vec<C>], notes: &mut Vec<Annotation>, rng: &mut Noise) {
     let mut planner = FftPlanner::new();
-    let errors = RECEIVERS.map(|(samples, degrees)| Path {
+    let errors = RECEIVERS.map(|(samples, degrees, _)| Path {
         samples,
         turns: degrees / 360.,
     });
     let mut calibration = String::from(
         "Shared noise bypasses the antennas. Select the full band in Calibration with CH0 as reference.",
     );
-    for (ch, (lag, degrees)) in RECEIVERS.iter().enumerate().skip(1) {
-        calibration.push_str(&format!("\nCH{ch}    {lag:+} samples    {degrees:+}°"));
+    for (ch, (lag, degrees, gain_db)) in RECEIVERS.iter().enumerate().skip(1) {
+        calibration.push_str(&format!(
+            "\nCH{ch}    {lag:+} samples    {degrees:+}°    {gain_db:+.2} dB"
+        ));
     }
     for time in [2 * MS..14 * MS, 84 * MS..96 * MS] {
         burst(
@@ -380,4 +382,11 @@ fn uca(data: &mut [Vec<C>], notes: &mut Vec<Annotation>, rng: &mut Noise) {
         );
         (format!("{name} · {bearing}°"), comment)
     });
+    // Scale the entire channel, including receiver noise, to preserve its SNR.
+    for (channel, (_, _, gain_db)) in data.iter_mut().zip(RECEIVERS).skip(1) {
+        let amplitude = 10_f64.powf(gain_db / 20.) as f32;
+        for sample in channel {
+            *sample *= amplitude;
+        }
+    }
 }

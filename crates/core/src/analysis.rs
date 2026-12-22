@@ -1,6 +1,6 @@
 //! The same requests run in-process, on a browser worker, or on a Sigmund server.
 use crate::{
-    delay::{Delay, DelayRequest},
+    delay::{Calibration, Delay, DelayRequest, Method},
     dsp::*,
     recording::{Segment, Session, Source},
 };
@@ -148,6 +148,7 @@ pub enum Job {
     Annotations(u64),
     Delay(DelayRequest),
     DelayOverlap(DelayRequest),
+    Calibration(DelayRequest),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -214,6 +215,7 @@ pub enum Reply {
     },
     Annotations(Vec<TrackAnnotations>),
     Delay(Delay),
+    Calibration(Delay, Box<Calibration>),
 }
 
 pub type Response = Result<Reply, String>;
@@ -330,8 +332,9 @@ impl Session {
 
     pub fn analyze(&self, job: Job) -> Result<Reply> {
         match job {
-            Job::Delay(q) => Ok(Reply::Delay(self.delay(q, false)?)),
-            Job::DelayOverlap(q) => Ok(Reply::Delay(self.delay(q, true)?)),
+            Job::Delay(q) => self.delay(q, Method::Global),
+            Job::DelayOverlap(q) => self.delay(q, Method::Overlap),
+            Job::Calibration(q) => self.delay(q, Method::Calibration),
             Job::Annotations(mask) => {
                 ensure!(
                     (1..=8).contains(&mask.count_ones())

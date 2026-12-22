@@ -3,7 +3,8 @@ mod table;
 mod xcorr;
 use super::*;
 use sigmund_core::delay::{
-    Delay, DelayRequest, MAX_SAMPLES, MIN_OVERLAP, MIN_SAMPLES, Phase, Quality,
+    Calibration, Delay, DelayRequest, Fit, MAX_SAMPLES, MIN_OVERLAP, MIN_SAMPLES, Method, Phase,
+    Quality,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -14,14 +15,33 @@ enum Mode {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Normalization {
-    Global,
-    Overlap,
+enum Estimator {
+    Correlation,
+    Regression,
+}
+
+#[derive(Clone, Copy)]
+struct CalibrationView<'a> {
+    data: &'a Calibration,
+    estimator: Estimator,
+}
+
+impl<'a> CalibrationView<'a> {
+    fn fit(self, d: &'a Delay) -> Option<(f64, &'a Phase)> {
+        if d.quality == Quality::Unresolved {
+            return None;
+        }
+        match self.estimator {
+            Estimator::Correlation => Some((d.samples, &d.aligned)),
+            Estimator::Regression => self.data.regression.as_ref().map(|f| (f.samples, &f.phase)),
+        }
+    }
 }
 
 // Free-space approximation for propagation in air.
 const SPEED_OF_LIGHT_M_S: f64 = 299_792_458.;
 const DEFAULT_PATH_M: f64 = 10_000.;
+const CALIBRATION_LAG: usize = 32;
 
 fn default_max_lag(rate: f64, samples: u64) -> usize {
     // Round outward so a path difference of exactly 10 km is in range.
@@ -42,17 +62,30 @@ fn lag_label(lag: f64, rate: f64, precision: f64) -> String {
 
 struct Row {
     channel: usize,
-    results: [Option<Result<Delay, String>>; 2],
+    results: [Option<Result<Delay, String>>; 3],
+    calibration: Option<Box<Calibration>>,
+}
+
+impl Row {
+    fn view(&self, method: Method, estimator: Estimator) -> Option<CalibrationView<'_>> {
+        (method == Method::Calibration).then_some(CalibrationView {
+            data: self.calibration.as_deref()?,
+            estimator,
+        })
+    }
 }
 
 pub(super) struct Dialog {
     query: DelayRequest,
     rows: Vec<Row>,
-    pending: Option<(usize, Normalization)>,
+    pending: Option<(usize, Method)>,
     focus: usize,
     warning: Option<String>,
-    transfer: [Option<u64>; 2],
-    normalization: Normalization,
+    transfer: [Option<u64>; 3],
+    normalization: Method,
+    estimator: Estimator,
+    coarse: bool,
+    calibration_limit: usize,
     mode: Mode,
     size: Option<Vec2>,
     draft_limit: usize,
@@ -107,8 +140,11 @@ impl Dialog {
             rows: vec![],
             pending: None,
             focus: 0,
-            transfer: [None; 2],
-            normalization: Normalization::Global,
+            transfer: [None; 3],
+            normalization: Method::Global,
+            estimator: Estimator::Correlation,
+            coarse: false,
+            calibration_limit: CALIBRATION_LAG.min((end - start).saturating_sub(1) as usize),
             mode: Mode::Tdoa,
             size: None,
             draft_limit: max_lag,
@@ -127,18 +163,23 @@ impl Dialog {
             .filter(|&&ch| ch != reference)
             .map(|&channel| Row {
                 channel,
-                results: [None, None],
+                results: [None, None, None],
+                calibration: None,
             })
             .collect();
         self.focus = 0;
         self.plot = Default::default();
+        self.transfer = [self.transfer_size(scope); 3];
+    }
+
+    fn transfer_size(&self, scope: &Scope) -> Option<u64> {
         let info = &scope.info;
         let frames = self.query.end - self.query.start;
         let bytes = self
             .rows
             .iter()
             .map(|r| {
-                let a = &info.channels[reference];
+                let a = &info.channels[self.query.reference];
                 let b = &info.channels[r.channel];
                 // Different inputs can share a basename. Count both until we
                 // can prove the lanes share an interleaved frame.
@@ -146,14 +187,22 @@ impl Dialog {
                 frames.saturating_mul(stride as u64)
             })
             .fold(0u64, u64::saturating_add);
-        self.transfer = [(info.s3 && bytes > 64 * 1024 * 1024).then_some(bytes); 2];
+        (info.s3 && bytes > 64 * 1024 * 1024).then_some(bytes)
     }
 
-    fn active_normalization(&self) -> Normalization {
-        if self.mode == Mode::Tdoa {
-            self.normalization
+    fn active_method(&self) -> Method {
+        match self.mode {
+            Mode::Tdoa => self.normalization,
+            Mode::Calibration => Method::Calibration,
+            Mode::Synced => Method::Global,
+        }
+    }
+
+    fn limit(&self, method: Method) -> usize {
+        if method == Method::Calibration {
+            self.calibration_limit
         } else {
-            Normalization::Global
+            self.query.max_lag
         }
     }
 
@@ -162,8 +211,9 @@ impl Dialog {
     }
 
     pub fn request(&mut self, backend: &mut Backend, key: &str) {
-        let norm = self.active_normalization();
-        if self.query.max_lag != self.draft_limit
+        let norm = self.active_method();
+        let max_lag = self.limit(norm);
+        if max_lag != self.draft_limit
             || self.transfer[norm as usize].is_some()
             || !(MIN_SAMPLES..=MAX_SAMPLES).contains(&(self.query.end - self.query.start))
         {
@@ -177,12 +227,17 @@ impl Dialog {
         else {
             return;
         };
-        self.query.target = row.channel;
+        let query = DelayRequest {
+            target: row.channel,
+            max_lag,
+            ..self.query
+        };
         match backend.request(Request::Analyze {
             key: key.into(),
             job: match norm {
-                Normalization::Global => Job::Delay(self.query),
-                Normalization::Overlap => Job::DelayOverlap(self.query),
+                Method::Global => Job::Delay(query),
+                Method::Overlap => Job::DelayOverlap(query),
+                Method::Calibration => Job::Calibration(query),
             },
         }) {
             Ok(()) => self.pending = Some((i, norm)),
@@ -194,28 +249,45 @@ impl Dialog {
         let Some((i, norm)) = self.pending.take() else {
             return;
         };
-        let margin = if norm == Normalization::Overlap {
+        let margin = if norm == Method::Overlap {
             MIN_OVERLAP
         } else {
             1
         };
         let radius = self
-            .query
-            .max_lag
+            .limit(norm)
             .min((self.query.end - self.query.start) as usize - margin);
-        self.rows[i].results[norm as usize] = reply.map(|r| match r {
-            Ok(Reply::Delay(d))
-                if d.samples.is_finite()
-                    && d.aligned.magnitude.is_finite()
-                    && d.samples.abs() <= radius as f64
-                    && d.curve.len() == 4 * radius + 1
-                    && !d.aligned.groups.is_empty()
-                    && !d.synced.groups.is_empty() =>
+        let row = &mut self.rows[i];
+        row.results[norm as usize] = reply.map(|r| {
+            let valid_fit = |fit: &Fit| {
+                fit.samples.abs() <= radius as f64
+                    && fit.phase.radians.is_finite()
+                    && fit.phase.magnitude.is_finite()
+                    && !fit.phase.groups.is_empty()
+            };
+            let d = match r? {
+                Reply::Delay(d) if norm != Method::Calibration => d,
+                Reply::Calibration(d, c)
+                    if norm == Method::Calibration
+                        && c.gain_db.is_finite()
+                        && valid_fit(&c.coarse)
+                        && c.regression.as_ref().is_none_or(valid_fit) =>
+                {
+                    row.calibration = Some(c);
+                    d
+                }
+                _ => return Err("Invalid delay response".into()),
+            };
+            if d.samples.abs() <= radius as f64
+                && d.aligned.magnitude.is_finite()
+                && d.curve.len() == 4 * radius + 1
+                && !d.aligned.groups.is_empty()
+                && !d.synced.groups.is_empty()
             {
                 Ok(d)
+            } else {
+                Err("Invalid delay response".into())
             }
-            Ok(_) => Err("Invalid delay response".into()),
-            Err(e) => Err(e),
         });
     }
 
@@ -334,17 +406,23 @@ impl Dialog {
             ui.spacing_mut().button_padding.x = 8.;
             if self.mode == Mode::Tdoa {
                 ui.label("Normalization");
-                controls::segment(ui, &mut self.normalization, Normalization::Global, "Global")
+                controls::segment(ui, &mut self.normalization, Method::Global, "Global")
                     .on_hover_text("Use the full A–B energy at every lag. A good choice for complete bursts.");
-                controls::segment(ui, &mut self.normalization, Normalization::Overlap, "Overlap")
+                controls::segment(ui, &mut self.normalization, Method::Overlap, "Overlap")
                     .on_hover_text("Use only the energy of the overlapping samples at each lag. Short matches can score high.");
-                if ui.available_size_before_wrap().x < 485. {
-                    ui.end_row();
-                } else {
-                    ui.separator();
-                }
+            } else {
+                ui.label("Estimator");
+                controls::segment(ui, &mut self.estimator, Estimator::Correlation, "Correlation")
+                    .on_hover_text("Refines the correlation peak. Start here for shared broadband noise, especially at low SNR.");
+                controls::segment(ui, &mut self.estimator, Estimator::Regression, "Phase regression")
+                    .on_hover_text("Fits a line to residual phase with equal weight per strong bin. Try this with clean broadband noise and a few interfering tones.");
             }
-            let overlap = self.active_normalization() == Normalization::Overlap;
+            if ui.available_size_before_wrap().x < 485. {
+                ui.end_row();
+            } else {
+                ui.separator();
+            }
+            let overlap = self.active_method() == Method::Overlap;
             let max = n - if overlap { MIN_OVERLAP } else { 1 };
             let mut lag = self.draft_limit.min(max);
             ui.label("Max delay").on_hover_text(
@@ -385,16 +463,40 @@ impl Dialog {
             .on_hover_text("Symmetric delay and equivalent one-way path difference in air");
         });
         // Avoid a new set of reads on each drag event.
-        if self.draft_limit != self.query.max_lag && !ui.input(|i| i.pointer.any_down()) {
-            if self.pending.take().is_some() {
-                scope.backend.cancel();
-            }
-            self.query.max_lag = self.draft_limit;
-            let focus = self.focus;
-            self.reset(scope, self.query.reference);
-            self.focus = focus;
+        if self.draft_limit != self.limit(self.active_method())
+            && !ui.input(|i| i.pointer.any_down())
+        {
+            self.apply_limit(scope);
             ui.ctx().request_repaint();
         }
+    }
+
+    fn apply_limit(&mut self, scope: &mut Scope) {
+        let methods: &[Method] = if self.mode == Mode::Calibration {
+            self.calibration_limit = self.draft_limit;
+            &[Method::Calibration]
+        } else {
+            self.query.max_lag = self.draft_limit;
+            &[Method::Global, Method::Overlap]
+        };
+        if self
+            .pending
+            .is_some_and(|(_, method)| methods.contains(&method))
+        {
+            self.pending = None;
+            scope.backend.cancel();
+        }
+        let bytes = self.transfer_size(scope);
+        for &method in methods {
+            self.transfer[method as usize] = bytes;
+            for row in &mut self.rows {
+                row.results[method as usize] = None;
+                if method == Method::Calibration {
+                    row.calibration = None;
+                }
+            }
+        }
+        self.plot = Default::default();
     }
 
     fn results(&mut self, ui: &mut Ui, scope: &mut Scope) {
@@ -406,10 +508,13 @@ impl Dialog {
             controls::segment(ui, &mut self.mode, Mode::Synced, "Synced phase")
                 .on_hover_text("Measure phase at zero lag on already synchronized channels.");
         });
+        if self.mode != previous.0 {
+            self.draft_limit = self.limit(self.active_method());
+        }
         if self.mode != Mode::Synced {
             self.delay_control(ui, scope);
         }
-        let norm = self.active_normalization();
+        let norm = self.active_method();
         if let Some(bytes) = self.transfer[norm as usize] {
             self.plot = Default::default();
             ui.horizontal(|ui| {
@@ -424,7 +529,15 @@ impl Dialog {
             return;
         }
         let synced = self.mode == Mode::Synced;
-        table::show(ui, scope, &self.rows, &mut self.focus, norm, synced);
+        table::show(
+            ui,
+            scope,
+            &self.rows,
+            &mut self.focus,
+            norm,
+            synced,
+            self.estimator,
+        );
         if previous != (self.mode, self.normalization, self.focus) {
             self.plot = Default::default();
         }
@@ -461,11 +574,11 @@ impl Dialog {
                     ui.horizontal_top(|ui| {
                         phasors(ui, &self.rows, self.focus);
                         ui.vertical(|ui| {
-                            phase_plot(ui, &d.synced, self.query.band, rate, false, height)
+                            phase_plot(ui, &d.synced, self.query.band, rate, None, height)
                         });
                     });
                 } else {
-                    phase_plot(ui, &d.synced, self.query.band, rate, false, height);
+                    phase_plot(ui, &d.synced, self.query.band, rate, None, height);
                 }
                 let note = "Residual delay adds a phase slope. A single tone cannot verify synchronization.";
                 ui.colored_label(MUTED, note);
@@ -474,29 +587,59 @@ impl Dialog {
                 if d.quality != Quality::Isolated {
                     ui.colored_label(GOLD, assessment(&d.quality).1);
                 }
-                let zoom = self.mode == Mode::Calibration;
+                let cal = row.view(norm, self.estimator);
+                if let Some(view) = cal
+                    && view.fit(d).is_none()
+                    && d.quality != Quality::Unresolved
+                {
+                    ui.colored_label(GOLD, "No valid phase fit within Max delay. Check the bandwidth or widen the search.");
+                }
                 let n = self.query.end - self.query.start;
                 let height = (ui.available_height() - 64.).max(158.);
-                let plot_height = if zoom {
+                let plot_height = if cal.is_some() {
                     (height * 0.54).max(124.)
                 } else {
                     height
                 };
                 self.plot
-                    .show(ui, d, rate, zoom, self.query.band.width, plot_height);
-                if zoom {
-                    phase_plot(
-                        ui,
-                        &d.aligned,
-                        self.query.band,
-                        rate,
-                        true,
-                        (height - plot_height - 20.).max(107.),
-                    );
-                    let note =
-                        "Residuals should cluster near 0°. A slope suggests remaining delay.";
-                    ui.colored_label(MUTED, note);
-                } else if norm == Normalization::Overlap {
+                    .show(ui, d, rate, cal, self.query.band.width, plot_height);
+                if let Some(view) = cal {
+                    if let Some((samples, phase)) = view.fit(d) {
+                        ui.horizontal_wrapped(|ui| {
+                            phase_title(ui, "PHASE RESIDUAL");
+                            controls::segment(ui, &mut self.coarse, true, "Coarse")
+                                .on_hover_text("After half-sample alignment. Gold shows the selected estimator’s fitted phase slope and offset.");
+                            controls::segment(ui, &mut self.coarse, false, "Final")
+                                .on_hover_text("After removing the selected delay and phase. Look for scatter or curvature around zero.");
+                        });
+                        let coarse = &view.data.coarse;
+                        let (points, line) = if self.coarse {
+                            (
+                                &coarse.phase,
+                                (
+                                    phase.radians - coarse.phase.radians,
+                                    samples - coarse.samples,
+                                ),
+                            )
+                        } else {
+                            (phase, (0., 0.))
+                        };
+                        phase_plot(
+                            ui,
+                            points,
+                            self.query.band,
+                            rate,
+                            Some(line),
+                            (height - plot_height - 26.).max(107.),
+                        );
+                        let note = if self.coarse {
+                            "Gold shows the residual slope and offset predicted by the selected estimator."
+                        } else {
+                            "Residuals should cluster near 0°. A slope suggests remaining delay."
+                        };
+                        ui.colored_label(MUTED, note);
+                    }
+                } else if norm == Method::Overlap {
                     let count = n as f64 - d.samples.abs();
                     let support = format!(
                         "Overlap at peak   {count:.1} samples ({:.1}%)   ·   Minimum {MIN_OVERLAP} samples   ·   Short overlaps can score high by chance.",
@@ -637,7 +780,7 @@ fn phasors(ui: &mut Ui, rows: &[Row], focus: usize) {
     }
     p.arrow(origin, vec2(radius, 0.), Stroke::new(1.5, GOLD));
     for i in (0..rows.len()).filter(|&i| i != focus).chain([focus]) {
-        if let Some(Ok(d)) = &rows[i].results[Normalization::Global as usize] {
+        if let Some(Ok(d)) = &rows[i].results[Method::Global as usize] {
             let tip = origin
                 + Vec2::angled(-d.synced.radians as f32) * (d.synced.magnitude as f32 * radius);
             let color = if i == focus { ICE } else { MUTED };
@@ -650,18 +793,28 @@ fn phasors(ui: &mut Ui, rows: &[Row], focus: usize) {
     }
 }
 
-fn phase_plot(ui: &mut Ui, phase: &Phase, band: Band, rate: f64, residual: bool, height: f32) {
-    let title = if residual {
-        "PHASE RESIDUAL"
-    } else {
-        "ZERO-LAG PHASE"
-    };
+fn phase_title(ui: &mut Ui, title: &str) {
     ui.label(
         RichText::new(format!("{title}   /   BASEBAND FREQUENCY"))
             .size(11.)
             .color(MUTED),
     )
     .on_hover_text("Brighter points have larger summed cross-spectrum magnitude.");
+}
+
+// A residual plot uses the displayed fit as its origin. The gold line
+// represents the remaining model Δφ − 2πf Δd, with f in cycles/sample.
+fn phase_plot(
+    ui: &mut Ui,
+    phase: &Phase,
+    band: Band,
+    rate: f64,
+    line: Option<(f64, f64)>,
+    height: f32,
+) {
+    if line.is_none() {
+        phase_title(ui, "ZERO-LAG PHASE");
+    }
     let (plot, response) = axes(
         ui,
         height,
@@ -677,9 +830,26 @@ fn phase_plot(ui: &mut Ui, phase: &Phase, band: Band, rate: f64, residual: bool,
     );
     let p = ui.painter_at(plot.expand(3.));
     let angle_y = |a: f64| plot.center().y - a.to_degrees() as f32 / 360. * plot.height();
-    let baseline = if residual { 0. } else { phase.radians };
-    if phase.magnitude > 1e-6 {
-        p.hline(plot.x_range(), angle_y(baseline), Stroke::new(1., GOLD));
+    let gold = Stroke::new(1., GOLD);
+    if let Some((offset, delay)) = line {
+        let mut last: Option<Pos2> = None;
+        for i in 0..=256 {
+            let u = i as f64 / 256.;
+            let f = band.center + (u - 0.5) * band.width;
+            let a = offset - std::f64::consts::TAU * f * delay;
+            let point = pos2(
+                lerp(plot.x_range(), u as f32),
+                angle_y(a.sin().atan2(a.cos())),
+            );
+            if let Some(prev) = last
+                && (prev.y - point.y).abs() < plot.height() * 0.5
+            {
+                p.line_segment([prev, point], gold);
+            }
+            last = Some(point);
+        }
+    } else if phase.magnitude > 1e-6 {
+        p.hline(plot.x_range(), angle_y(phase.radians), gold);
     }
     let mouse = response.hover_pos().filter(|m| plot.contains(*m));
     let step = plot.width() / phase.groups.len() as f32;
@@ -689,7 +859,7 @@ fn phase_plot(ui: &mut Ui, phase: &Phase, band: Band, rate: f64, residual: bool,
         }
         let u = (i as f64 + 0.5) / phase.groups.len() as f64;
         let x = lerp(plot.x_range(), u as f32);
-        let a = if residual {
+        let a = if line.is_some() {
             let delta = angle as f64 - phase.radians;
             delta.sin().atan2(delta.cos())
         } else {
@@ -719,6 +889,92 @@ mod tests {
         assert_eq!(default_max_lag(10e6, 5000), 334);
         assert_eq!(default_max_lag(10e6, 64), 63);
         assert_eq!(default_max_lag(8000., 64), 1);
+    }
+
+    #[test]
+    fn calibration_switches_estimators_on_the_same_demo_results() {
+        let session = sigmund_core::recording::Demo::Uca.generate();
+        let ctx = Context::default();
+        let mut scope = Scope::new(session.describe(), Backend::new(&ctx, false, None).unwrap());
+        let marks = [20_000., 140_000.].map(|time| Mark { time, freq: 0. });
+        let mut dialog = Dialog::new(&scope, marks);
+        assert_eq!(dialog.query.max_lag, 334);
+        // The result can arrive after switching back to TDoA.
+        for (i, (delay, degrees, gain_db)) in [
+            (1.25, 32., 0.35),
+            (-0.625, -48., -0.60),
+            (2.5, 105., 0.80),
+            (-1.75, -76., -0.25),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let query = DelayRequest {
+                target: i + 1,
+                max_lag: dialog.calibration_limit,
+                ..dialog.query
+            };
+            dialog.pending = Some((i, Method::Calibration));
+            dialog.receive(Some(Ok(session.analyze(Job::Calibration(query)).unwrap())));
+            let row = &dialog.rows[i];
+            let d = row.results[Method::Calibration as usize]
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap();
+            for estimator in [Estimator::Correlation, Estimator::Regression] {
+                let view = row.view(Method::Calibration, estimator).unwrap();
+                let (samples, phase) = view.fit(d).unwrap();
+                assert!((samples - delay).abs() < 0.001);
+                assert!((phase.radians.to_degrees() - degrees).abs() < 0.02);
+                assert!((view.data.gain_db - gain_db).abs() < 0.005);
+            }
+        }
+        let mut frame = |dialog: &mut Dialog, events, label: &str| {
+            let output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(970., 720.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| dialog.results(ui, &mut scope),
+            );
+            let pos = output.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            pos
+        };
+        let mut click = |dialog: &mut Dialog, label: &str| {
+            let pos = frame(dialog, vec![], label).expect(label);
+            for pressed in [true, false] {
+                frame(
+                    dialog,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: PointerButton::Primary,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    label,
+                );
+            }
+        };
+        click(&mut dialog, "Calibration");
+        assert_eq!(dialog.draft_limit, 32);
+        assert!(dialog.estimator == Estimator::Correlation);
+        click(&mut dialog, "Phase regression");
+        assert!(dialog.estimator == Estimator::Regression);
+        click(&mut dialog, "Coarse");
+        assert!(dialog.coarse);
+        click(&mut dialog, "TDoA");
+        assert_eq!(dialog.draft_limit, 334);
     }
 
     #[test]
@@ -767,17 +1023,22 @@ mod tests {
                 .unwrap()
                 .contains("915.000001")
         );
-        dialog.pending = Some((0, Normalization::Global));
-        dialog.normalization = Normalization::Overlap;
+        dialog.pending = Some((0, Method::Global));
+        dialog.normalization = Method::Overlap;
         dialog.receive(Some(Err("earlier global result".into())));
-        assert!(dialog.rows[0].results[Normalization::Global as usize].is_some());
-        assert!(dialog.rows[0].results[Normalization::Overlap as usize].is_none());
-        for mode in [Mode::Calibration, Mode::Synced] {
-            dialog.mode = mode;
-            assert!(dialog.active_normalization() == Normalization::Global);
-        }
+        assert!(dialog.rows[0].results[Method::Global as usize].is_some());
+        assert!(dialog.rows[0].results[Method::Overlap as usize].is_none());
+        dialog.mode = Mode::Synced;
+        assert!(dialog.active_method() == Method::Global);
+        dialog.mode = Mode::Calibration;
+        assert!(dialog.active_method() == Method::Calibration);
+        assert_eq!(dialog.limit(dialog.active_method()), 32);
+        dialog.draft_limit = 12;
+        dialog.apply_limit(&mut scope);
+        assert_eq!(dialog.calibration_limit, 12);
+        assert!(dialog.rows[0].results[Method::Global as usize].is_some());
         dialog.mode = Mode::Tdoa;
-        assert!(dialog.active_normalization() == Normalization::Overlap);
+        assert!(dialog.active_method() == Method::Overlap);
         scope.info.s3 = true;
         dialog.query.end = MAX_SAMPLES;
         dialog.reset(&scope, 0);
