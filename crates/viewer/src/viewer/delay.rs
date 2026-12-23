@@ -1,4 +1,6 @@
-//! Read-only pair comparisons. Only one pair is in flight at a time.
+//! Read-only selection analysis. Only one measurement is in flight at a time.
+mod direction;
+pub(super) use direction::Setup as DirectionSettings;
 mod table;
 mod xcorr;
 use super::*;
@@ -11,7 +13,7 @@ use sigmund_core::delay::{
 enum Mode {
     Tdoa,
     Calibration,
-    Synced,
+    Direction,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -90,6 +92,7 @@ pub(super) struct Dialog {
     size: Option<Vec2>,
     draft_limit: usize,
     plot: xcorr::Plot,
+    direction: direction::Panel,
 }
 
 fn center_warning(scope: &Scope, start: u64, end: u64) -> Option<String> {
@@ -149,6 +152,7 @@ impl Dialog {
             size: None,
             draft_limit: max_lag,
             plot: Default::default(),
+            direction: direction::Panel::new(scope, start, end, band),
             warning: center_warning(scope, start, end),
         };
         dialog.reset(scope, reference);
@@ -194,7 +198,7 @@ impl Dialog {
         match self.mode {
             Mode::Tdoa => self.normalization,
             Mode::Calibration => Method::Calibration,
-            Mode::Synced => Method::Global,
+            Mode::Direction => Method::Global,
         }
     }
 
@@ -207,10 +211,14 @@ impl Dialog {
     }
 
     pub fn pending(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.direction.pending
     }
 
     pub fn request(&mut self, backend: &mut Backend, key: &str) {
+        if self.mode == Mode::Direction {
+            self.direction.request(backend, key);
+            return;
+        }
         let norm = self.active_method();
         let max_lag = self.limit(norm);
         if max_lag != self.draft_limit
@@ -246,6 +254,10 @@ impl Dialog {
     }
 
     pub fn receive(&mut self, reply: Option<sigmund_core::analysis::Response>) {
+        if self.direction.pending {
+            self.direction.receive(reply);
+            return;
+        }
         let Some((i, norm)) = self.pending.take() else {
             return;
         };
@@ -505,15 +517,18 @@ impl Dialog {
         ui.horizontal_wrapped(|ui| {
             controls::segment(ui, &mut self.mode, Mode::Tdoa, "TDoA");
             controls::segment(ui, &mut self.mode, Mode::Calibration, "Calibration");
-            controls::segment(ui, &mut self.mode, Mode::Synced, "Synced phase")
-                .on_hover_text("Measure phase at zero lag on already synchronized channels.");
+            controls::segment(ui, &mut self.mode, Mode::Direction, "DF / Array").on_hover_text(
+                "Inspect relative phase, channel correlations and spatial modes. Add array geometry for MUSIC.",
+            );
         });
         if self.mode != previous.0 {
             self.draft_limit = self.limit(self.active_method());
         }
-        if self.mode != Mode::Synced {
-            self.delay_control(ui, scope);
+        if self.mode == Mode::Direction {
+            self.direction.show(ui, scope, self.query.reference);
+            return;
         }
+        self.delay_control(ui, scope);
         let norm = self.active_method();
         if let Some(bytes) = self.transfer[norm as usize] {
             self.plot = Default::default();
@@ -528,16 +543,10 @@ impl Dialog {
             });
             return;
         }
-        let synced = self.mode == Mode::Synced;
-        table::show(
-            ui,
-            scope,
-            &self.rows,
-            &mut self.focus,
-            norm,
-            synced,
-            self.estimator,
-        );
+        if self.mode == Mode::Calibration {
+            self.calibration_controls(ui, scope);
+        }
+        table::show(ui, scope, &self.rows, &mut self.focus, norm, self.estimator);
         if previous != (self.mode, self.normalization, self.focus) {
             self.plot = Default::default();
         }
@@ -564,24 +573,6 @@ impl Dialog {
                 if ui.button("Retry").clicked() {
                     self.rows[self.focus].results[norm as usize] = None;
                 }
-            }
-            Some(Ok(d)) if synced => {
-                if d.synced.magnitude < 0.1 {
-                    ui.colored_label(GOLD, "Low zero-lag correlation. Phase may be unstable or cancel across the band.");
-                }
-                let height = (ui.available_height() - 58.).max(210.);
-                if ui.available_width() > 575. {
-                    ui.horizontal_top(|ui| {
-                        phasors(ui, &self.rows, self.focus);
-                        ui.vertical(|ui| {
-                            phase_plot(ui, &d.synced, self.query.band, rate, None, height)
-                        });
-                    });
-                } else {
-                    phase_plot(ui, &d.synced, self.query.band, rate, None, height);
-                }
-                let note = "Residual delay adds a phase slope. A single tone cannot verify synchronization.";
-                ui.colored_label(MUTED, note);
             }
             Some(Ok(d)) => {
                 if d.quality != Quality::Isolated {
@@ -753,44 +744,6 @@ fn axes(
         );
     }
     (plot, response)
-}
-
-fn phasors(ui: &mut Ui, rows: &[Row], focus: usize) {
-    let (r, response) = ui.allocate_exact_size(Vec2::splat(270.), Sense::hover());
-    response.on_hover_text("Length shows correlation magnitude. The reference points right. Positive angles run counterclockwise.");
-    let p = ui.painter_at(r);
-    p.rect_filled(r, 8., DARK);
-    let origin = r.center();
-    let radius = 98.;
-    let grid = Stroke::new(1., LINE);
-    for scale in [0.5, 1.] {
-        p.circle_stroke(origin, radius * scale, grid);
-    }
-    for (i, label) in ["0°", "+90°", "180°", "−90°"].into_iter().enumerate() {
-        let dir = Vec2::angled(-std::f32::consts::FRAC_PI_2 * i as f32);
-        let point = origin + dir * radius;
-        p.line_segment([origin, point], grid);
-        p.text(
-            point + dir * 19.,
-            Align2::CENTER_CENTER,
-            label,
-            FontId::monospace(11.),
-            MUTED,
-        );
-    }
-    p.arrow(origin, vec2(radius, 0.), Stroke::new(1.5, GOLD));
-    for i in (0..rows.len()).filter(|&i| i != focus).chain([focus]) {
-        if let Some(Ok(d)) = &rows[i].results[Method::Global as usize] {
-            let tip = origin
-                + Vec2::angled(-d.synced.radians as f32) * (d.synced.magnitude as f32 * radius);
-            let color = if i == focus { ICE } else { MUTED };
-            p.line_segment(
-                [origin, tip],
-                Stroke::new(if i == focus { 2.5 } else { 1. }, color),
-            );
-            p.circle_filled(tip, 3.5, color);
-        }
-    }
 }
 
 fn phase_title(ui: &mut Ui, title: &str) {
@@ -971,10 +924,14 @@ mod tests {
         assert!(dialog.estimator == Estimator::Correlation);
         click(&mut dialog, "Phase regression");
         assert!(dialog.estimator == Estimator::Regression);
+        click(&mut dialog, "Use for DF");
         click(&mut dialog, "Coarse");
         assert!(dialog.coarse);
         click(&mut dialog, "TDoA");
         assert_eq!(dialog.draft_limit, 334);
+        click(&mut dialog, "DF / Array");
+        assert!(frame(&mut dialog, vec![], "Calibrated").is_some());
+        direction::test_saved_profile(&ctx, &mut scope, &session);
     }
 
     #[test]
@@ -1028,7 +985,7 @@ mod tests {
         dialog.receive(Some(Err("earlier global result".into())));
         assert!(dialog.rows[0].results[Method::Global as usize].is_some());
         assert!(dialog.rows[0].results[Method::Overlap as usize].is_none());
-        dialog.mode = Mode::Synced;
+        dialog.mode = Mode::Direction;
         assert!(dialog.active_method() == Method::Global);
         dialog.mode = Mode::Calibration;
         assert!(dialog.active_method() == Method::Calibration);

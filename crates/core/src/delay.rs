@@ -473,26 +473,41 @@ impl CrossSpectrum<'_> {
     }
 
     fn phase(&self, d: f64) -> Phase {
-        let mut groups = vec![Complex64::default(); self.data.len().min(192)];
-        let count = groups.len();
-        for (i, (_, z)) in self.aligned(d).enumerate() {
-            groups[i * count / self.data.len()] += z;
-        }
-        let total: Complex64 = groups.iter().sum();
-        let max = groups
-            .iter()
-            .map(|z| z.norm())
-            .fold(f64::MIN_POSITIVE, f64::max);
-        let groups = groups
-            .iter()
-            .map(|z| [z.arg() as f32, (z.norm() / max) as f32])
-            .collect();
+        let (total, groups) = phase_groups(self.data.len(), self.aligned(d).map(|(_, z)| z));
         Phase {
             magnitude: total.norm().min(1.),
             radians: total.arg(),
             groups,
         }
     }
+}
+
+pub(crate) const PHASE_GROUPS: usize = 192;
+
+// Sum complex cross-products before taking angles. Group boundaries are
+// identical for the pairwise calibration and all-channel array views.
+pub(crate) fn phase_groups(
+    bins: usize,
+    mut products: impl Iterator<Item = Complex64>,
+) -> (Complex64, Vec<[f32; 2]>) {
+    let count = bins.min(PHASE_GROUPS);
+    let mut sums = Vec::with_capacity(count);
+    let mut start = 0;
+    for i in 1..=count {
+        let end = (i * bins).div_ceil(count);
+        sums.push(products.by_ref().take(end - start).sum::<Complex64>());
+        start = end;
+    }
+    let total = sums.iter().sum();
+    let max = sums
+        .iter()
+        .map(|z| z.norm())
+        .fold(f64::MIN_POSITIVE, f64::max);
+    let groups = sums
+        .into_iter()
+        .map(|z| [z.arg() as f32, (z.norm() / max) as f32])
+        .collect();
+    (total, groups)
 }
 
 #[cfg(test)]

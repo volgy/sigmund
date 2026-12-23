@@ -330,7 +330,7 @@ fn uca(data: &mut [Vec<C>], notes: &mut Vec<Annotation>, rng: &mut Noise) {
         turns: degrees / 360.,
     });
     let mut calibration = String::from(
-        "Shared noise bypasses the antennas. Select the full band in Calibration with CH0 as reference.",
+        "Shared noise bypasses the antennas. Select the full band in Calibration with CH0 as reference, then choose Use for DF.",
     );
     for (ch, (lag, degrees, gain_db)) in RECEIVERS.iter().enumerate().skip(1) {
         calibration.push_str(&format!(
@@ -358,7 +358,7 @@ fn uca(data: &mut [Vec<C>], notes: &mut Vec<Annotation>, rng: &mut Noise) {
         separate: [43..55, 50..58],
         shared: [63..77, 71..82],
     };
-    let hint = "Compare CH2 and CH4 in Synced phase. The mixture of 145° and 270° cannot be interpreted as a single bearing.";
+    let hint = "After calibration, select the overlap in DF / Array → MUSIC. Set Sources to 2 to separate the 145° and 270° arrivals.";
     schedule.render(notes, bands, hint, |id, time, band| {
         let (name, bearing) = sources[id];
         let hz = (band.0 + band.1) * 0.5;
@@ -377,7 +377,7 @@ fn uca(data: &mut [Vec<C>], notes: &mut Vec<Annotation>, rng: &mut Noise) {
             (360. * turns + 180.).rem_euclid(360.) - 180.
         });
         let comment = format!(
-            "Emitter {name} at {bearing}° clockwise from north. With CH0 as reference, Synced phase should show about {:+.0}°, {:+.0}°, {:+.0}°, {:+.0}° for CH1–4, including receiver errors.",
+            "Emitter {name} at {bearing}° clockwise from north. With CH0 as reference and Calibrated off, DF / Array → Phasors should show about {:+.0}°, {:+.0}°, {:+.0}°, {:+.0}° for CH1–4, including receiver errors.",
             degrees[1], degrees[2], degrees[3], degrees[4]
         );
         (format!("{name} · {bearing}°"), comment)

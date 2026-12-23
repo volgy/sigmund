@@ -3,6 +3,7 @@
 This reference defines the quantities Sigmund measures, their units and the assumptions behind them. The [viewer guide](../README.md#first-measurement) covers controls and workflows.
 
 - [Delay and phase](#delay-and-phase) · [Global and Overlap](#correlation-normalization) · [Fractional delay](#correlation-estimator) · [Phase regression](#phase-regression) · [Diagnostics](#peak-diagnostics)
+- [MUSIC direction finding](#music-direction-finding) · [Signal and noise modes](#signal-and-noise-modes) · [Steering model](#steering-model-format)
 - [Spectra and time traces](#spectra-and-time-traces) · [Welch PSD](#welch-power-spectral-density) · [Selected band](#selected-band-and-time-traces)
 
 ## Delay and phase
@@ -78,7 +79,7 @@ $$
 r(s)=\sum_{k\in\mathcal{B}} C_k e^{j\omega_k s}.
 $$
 
-The positive exponential compensates a late target. Cauchy–Schwarz gives $|r(s)|\le 1$. The denominator leaves the maximizing lag and phase unchanged. Calibration and Synced phase always use Global. Calibration also reports the pre-normalization level difference $\Delta G=10\log_{10}(E_y/E_x)$ in dB. This includes receiver noise and any unequal injection levels.
+The positive exponential compensates a late target. Cauchy–Schwarz gives $|r(s)|\le 1$. The denominator leaves the maximizing lag and phase unchanged. Calibration and the zero-lag comparisons in DF / Array always use Global. Calibration also reports the pre-normalization level difference $\Delta G=10\log_{10}(E_y/E_x)$ in dB. This includes receiver noise and any unequal injection levels.
 
 For full bandwidth and integer $s$, the numerator in the equivalent time-domain expression sums $y[n+s]x^*[n]$ over valid pairs. Global counts each record's full energy in the denominator. A burst fully contained in both records can match almost perfectly at a large delay. For a continuous common signal of roughly constant power, only $N-|s|$ pairs contribute, so the expected peak is roughly $1-|s|/N$ at high SNR.
 
@@ -154,7 +155,7 @@ over lag $s$ and rotation $\psi$, since the best rotation is the argument of the
 
 Regression gives each retained bin equal weight. A few interfering lines can have much less influence, provided the coarse peak is still correct. Both estimators use the same initial search, so agreement alone cannot validate the calibration.
 
-### Residuals and synced phase
+### Residuals and zero-lag phase
 
 For display, split the selected bins in frequency order into at most 192 contiguous groups. For group $g$, sum **complex values before taking angles**.
 
@@ -167,11 +168,11 @@ $$
 |---|---|---|
 | Coarse | $e_g(d_0,\phi_0)$ | Selected fit relative to the coarse model, $\operatorname{wrap}(\hat\phi-\phi_0-\omega(\hat d-d_0))$ |
 | Final | $e_g(\hat d,\hat\phi)$ | Zero |
-| Synced phase | $\arg Z_g(0)$ | $\arg r(0)$ when the sum is large enough |
+| DF / Array · Phase vs. frequency | $\arg Z_g(0)$ | $\arg r(0)$ when the sum is large enough |
 
 Regression uses individual retained bins. The dots summarize **all** selected bins. Brightness increases with the square root of group magnitude relative to the strongest group. It measures the strength of the complex sum, which can fall through cancellation within the group. It has no statistical confidence interpretation.
 
-Synced phase applies no fitted corrections. Each phasor has angle $\arg r(0)$ and length $|r(0)|$. Magnitudes below 0.1 trigger a warning and the table suppresses angles below a magnitude of $10^{-6}$. A shared tone away from DC can yield a useful zero-lag phase even when the joint delay and phase estimate is unresolved.
+DF / Array uses the original spectra or the [receiver-corrected spectra](#spatial-covariance-and-calibration) for all four plots. No additional lag is fitted to the selected emitter. Each phasor has angle $\arg r(0)$ and length $|r(0)|$. Magnitudes below 0.1 trigger a warning for the selected pair and the table suppresses angles below a magnitude of $10^{-6}$. A shared tone away from DC can yield a useful zero-lag phase even when the joint delay and phase estimate is unresolved.
 
 ### Peak diagnostics
 
@@ -199,6 +200,80 @@ The first applicable assessment wins.
 These thresholds are heuristics. A unique strong reflection can pass them. The signed path display rounds $299\,792\,458\,\hat d/F_s$ to whole meters, using the vacuum speed of light as an approximation for air. Clock offsets, cables and receiver latency all enter the same delay estimate.
 
 For array calibration, use a common source with known paths. An over-the-air signal can include the geometric phase differences needed for direction finding. A constant delay and rotation also assume stable relative clocks and a nearly linear phase response over the fitted band. Check for residual curvature, repeat the fit on a separate time interval and compare subbands. Fitting and inspecting the same interval gives an optimistic view of agreement.
+
+## MUSIC direction finding
+
+MUSIC estimates the azimuth of a narrowband plane wave by testing whether its predicted array response lies in the measured signal subspace. The [walkthrough](../README.md#music-direction-finding) uses the circular array demo.
+
+### Spatial covariance and calibration
+
+Use the [measurement interval](#measurement-interval) and signed DFT bins above for each of $L$ visible channels. DF accepts a nonempty band. A single bin produces a matrix of rank at most one. Zero padding increases the density of spectral samples without increasing the independent information in the interval.
+
+For each channel $i$, let $d_i$ be its measured receiver delay in samples, $\phi_i$ its phase at the recording center in radians and $G_i$ its relative gain in dB. All three equal zero for the calibration reference and for raw analysis. At **baseband** frequency $f_k$ the corrected voltage is
+
+$$
+z_{ik}=X_{ik} 10^{-G_i/20} \exp\left(j(2\pi f_k d_i/F_s-\phi_i)\right).
+$$
+
+This removes the measured hardware slope and intercept. A common phase or delay applied to every channel cancels in the outer product. The correction assumes stable receiver paths and known injection phases. A change in tuning or a clock slip can invalidate it. The finite observation window still limits the overlap between delayed signals.
+
+Form the column $\mathbf z_k$ in channel order. Integrate in-band power and normalize once by total power,
+
+$$
+S=\sum_{k\in\mathcal B}\mathbf z_k\mathbf z_k^H,\qquad R=S/\operatorname{tr}(S).
+$$
+
+$R$ is Hermitian positive semidefinite. The channel table uses $r_{ij}=R_{ij}/\sqrt{R_{ii}R_{jj}}$ and $10\log_{10}(R_{ii}/R_{jj})$ dB with reference $j$. The scan uses $R$ directly, preserving relative powers. Changing the display reference leaves the scan invariant. The correlation matrix displays $|r_{ij}|$ and its hover value uses the phase of row $i$ relative to column $j$. Reversing the pair conjugates the cross-spectrum and reverses the phase sign in every frequency group.
+
+### Signal and noise modes
+
+Write $R=\sum_{i=1}^L \lambda_i v_i v_i^H$ with orthonormal eigenvectors and $\lambda_1\ge\cdots\ge\lambda_L\ge0$. Each eigenvalue gives a fraction of total power. The display rotates each vector so its largest component has phase zero. Within a repeated eigenspace the choice of basis is arbitrary. With multiple emitters an individual eigenvector can be a mixture of their responses.
+
+Choose $1\le D<L$ independent signal modes. The remaining vectors form $E_n=[v_{D+1},\ldots,v_L]$. The gap is $10\log_{10}(\lambda_D/\lambda_{D+1})$ dB, with displayed powers floored at $10^{-15}$ for the ratio. A gap below 3 dB prompts a caution. A split with $\lambda_D-\lambda_{D+1}\le10^{-12}$ suppresses the scan. Both thresholds are heuristics. A larger drop elsewhere can indicate a mistaken choice of $D$.
+
+The model assumes spatially white noise of equal power after correction and a stable, full-rank signal subspace. Coherent reflections can collapse the rank. Colored noise, unequal receiver noise, motion or mixing unrelated intervals can create misleading modes. The panel flags a time-bandwidth product below $L$. Prefer many more independent observations than channels and verify results on separate intervals.
+
+### Horizontal steering and pseudospectrum
+
+Let $f_0$ be the common recording center **plus** the selected band's center offset. At azimuth $\theta$ clockwise from north, an antenna at east and north coordinates $(x_i,y_i)$ meters has ideal response
+
+$$
+a_i(\theta)=\exp\left(j\frac{2\pi f_0}{c}(x_i\sin\theta+y_i\cos\theta)\right),
+\qquad c=299\,792\,458\ \mathrm{m/s}.
+$$
+
+The plus sign follows from earlier arrival at elements closer to the source. Translation adds only a common phase. A circular array places element $m$ at radius $r$ and heading $\alpha\pm 2\pi(m-1)/M_a$ for $M_a$ physical elements. A linear array places it at signed distance $\pm(m-1)s$ along the heading. Element numbers are one-based and remain fixed when channels are hidden.
+
+For each steering vector $a$, the plotted MUSIC score in dB is
+
+$$
+P(\theta)=-10\log_{10}\left(\max\left(10^{-12},\frac{\lVert E_n^H a(\theta)\rVert^2}{\lVert a(\theta)\rVert^2}\right)\right).
+$$
+
+The outer ring is the maximum. Four rings cover the score range in equal dB steps, rounded up to a multiple of 5 dB per ring. The strongest $D$ local maxima on the circular grid are candidates, including any aliases or sidelobes. The 0.1° ideal-array grid determines sampling resolution. Actual bearing error depends on the data and model. A high score alone gives no confidence interval.
+
+This is a horizontal far-field approximation with identical ideal elements unless a steering model is supplied. For bandwidth $B$ and aperture diameter $A$, the maximum phase change across the band is bounded by $2\pi BA/c$. The viewer warns when $BA/c>0.1$. A linear array cannot distinguish mirror directions, and sparse layouts can give multiple equivalent peaks. The nearest-neighbor half-wavelength warning cannot rule out all ambiguities.
+
+### Steering model format
+
+Use **Steering model** to supply measured or simulated complex receive voltages in the same channel convention as the analysis. Each of $K$ rows represents $360k/K$ degrees for $k=0,\ldots,K-1$. Omit the duplicate 360° endpoint. Each column represents a physical element and contains a real and imaginary pair. The same table applies throughout the declared RF center range with no angular or frequency interpolation. Avoid correcting receiver errors twice if the model already includes them.
+
+This four-direction example represents two elements separated by a quarter wavelength along the east axis at 915 MHz. Use a much denser grid for measurements.
+
+```json
+{
+  "min_hz": 915000000,
+  "max_hz": 915000000,
+  "responses": [
+    [[1, 0], [1, 0]],
+    [[1, 0], [0, 1]],
+    [[1, 0], [1, 0]],
+    [[1, 0], [0, -1]]
+  ]
+}
+```
+
+Use 3–36,000 rows and 2–64 elements. Every row must have nonzero energy on the mapped visible elements.
 
 ## Spectra and time traces
 

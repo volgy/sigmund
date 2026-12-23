@@ -149,6 +149,7 @@ pub enum Job {
     Delay(DelayRequest),
     DelayOverlap(DelayRequest),
     Calibration(DelayRequest),
+    Direction(crate::df::Selection),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -216,6 +217,7 @@ pub enum Reply {
     Annotations(Vec<TrackAnnotations>),
     Delay(Delay),
     Calibration(Delay, Box<Calibration>),
+    Direction(crate::df::Measurement),
 }
 
 pub type Response = Result<Reply, String>;
@@ -335,6 +337,7 @@ impl Session {
             Job::Delay(q) => self.delay(q, Method::Global),
             Job::DelayOverlap(q) => self.delay(q, Method::Overlap),
             Job::Calibration(q) => self.delay(q, Method::Calibration),
+            Job::Direction(q) => Ok(Reply::Direction(self.direction(q)?)),
             Job::Annotations(mask) => {
                 ensure!(
                     (1..=8).contains(&mask.count_ones())

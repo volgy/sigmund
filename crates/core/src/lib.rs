@@ -1,5 +1,6 @@
 pub mod analysis;
 pub mod delay;
+pub mod df;
 pub mod dsp;
 pub mod recording;
 pub mod storage;

@@ -15,12 +15,6 @@ const NO_FIT: &str = "Phase fit unavailable. Check the bandwidth and Max delay."
 const RIVAL: &str = "Strongest match outside ±1/bandwidth of the peak. Compare their heights.";
 const CONTRAST: &str = "Peak ÷ RMS over all valid lags. A higher ratio means more contrast.";
 const ASSESSMENT: &str = "Reliability checks. Even an isolated peak can be a reflection.";
-const ZERO_PHASE: &str =
-    "Target minus reference in degrees at zero delay. Use synchronized channels.";
-const RADIANS: &str = "Zero-lag phase in radians, wrapped to ±π.";
-const MAGNITUDE: &str = "Correlation magnitude at zero lag. Low values make phase less reliable.";
-const BAR: &str = "Bar length shows |r(0)| from 0 to 1. Yellow indicates a value below 0.1.";
-
 const DELAY_COLUMNS: &[(&str, &str)] = &[
     ("TARGET", TARGET),
     ("SAMPLES", SAMPLES),
@@ -46,26 +40,15 @@ const CALIBRATION_COLUMNS: &[(&str, &str)] = &[
         "Checks the correlation peak. An isolated peak alone cannot validate calibration.",
     ),
 ];
-const SYNCED_COLUMNS: &[(&str, &str)] = &[
-    ("TARGET", TARGET),
-    ("PHASE", ZERO_PHASE),
-    ("RADIANS", RADIANS),
-    ("|r(0)|", MAGNITUDE),
-    ("ZERO-LAG CORRELATION", BAR),
-];
-
 pub(super) fn show(
     ui: &mut Ui,
     scope: &Scope,
     rows: &[Row],
     focus: &mut usize,
     norm: Method,
-    synced: bool,
     estimator: Estimator,
 ) {
-    let columns = if synced {
-        SYNCED_COLUMNS
-    } else if norm == Method::Calibration {
+    let columns = if norm == Method::Calibration {
         CALIBRATION_COLUMNS
     } else {
         DELAY_COLUMNS
@@ -75,7 +58,7 @@ pub(super) fn show(
         ScrollArea::horizontal().show(ui, |ui| {
             ui.spacing_mut().interact_size.y = 23.;
             let spacing = ((ui.available_width() - 760.) / 8.).clamp(9., 38.);
-            Grid::new(("pairs", synced, norm as usize))
+            Grid::new(("pairs", norm as usize))
                 .spacing(vec2(spacing, 3.))
                 .min_col_width(62.)
                 .show(ui, |ui| {
@@ -89,7 +72,6 @@ pub(super) fn show(
                         ui.selectable_value(focus, i, scope.channel_label(ch))
                             .on_hover_text(format!("{}\n{TARGET}", scope.info.channels[ch].name));
                         match &row.results[norm as usize] {
-                            Some(Ok(d)) if synced => synced_row(ui, &d.synced),
                             Some(Ok(d)) => {
                                 delay_row(ui, d, scope.info.rate, row.view(norm, estimator));
                             }
@@ -105,33 +87,6 @@ pub(super) fn show(
                 });
         });
     });
-}
-
-fn synced_row(ui: &mut Ui, p: &Phase) {
-    if p.magnitude < 1e-6 {
-        for _ in 0..2 {
-            ui.monospace("—")
-                .on_hover_text("Correlation is too close to zero to report phase.");
-        }
-    } else {
-        ui.monospace(format!("{:+.2}°", p.radians.to_degrees()))
-            .on_hover_text(ZERO_PHASE);
-        ui.monospace(format!("{:+.4}", p.radians))
-            .on_hover_text(RADIANS);
-    }
-    ui.monospace(format!("{:.4}", p.magnitude))
-        .on_hover_text(MAGNITUDE);
-    let (cell, response) =
-        ui.allocate_exact_size(vec2(240., ui.spacing().interact_size.y), Sense::hover());
-    response.on_hover_text(BAR);
-    let r = Rect::from_center_size(cell.center(), vec2(cell.width(), 6.));
-    ui.painter().rect_filled(r, 3., LINE);
-    let end = pos2(r.left() + r.width() * p.magnitude as f32, r.bottom());
-    ui.painter().rect_filled(
-        Rect::from_min_max(r.min, end),
-        3.,
-        if p.magnitude < 0.1 { GOLD } else { ICE },
-    );
 }
 
 fn delay_row(ui: &mut Ui, d: &Delay, rate: f64, cal: Option<CalibrationView>) {
