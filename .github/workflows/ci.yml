@@ -111,6 +111,7 @@ jobs:
             -v "$PWD/recordings:/recordings:ro" -v "$PWD/server.toml:/etc/sigmund.toml:ro" \
             -e SIGMUND_CONFIG=/etc/sigmund.toml sigmund:test
           trap 'docker logs viewer; docker rm -f viewer' EXIT
+          docker exec viewer grep -q '^-----BEGIN CERTIFICATE-----' /etc/ssl/certs/ca-certificates.crt
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/ | cmp dist/index.html -
           docker logs viewer | grep -F '1 libraries'
           if [[ "$arch" == amd64 ]]; then
