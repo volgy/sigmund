@@ -162,6 +162,7 @@ async fn embedded(uri: axum::http::Uri) -> Response {
             "text/html; charset=utf-8",
             include_bytes!("../../../dist/index.html"),
         ),
+        "/sigmund.ico" => ("image/x-icon", include_bytes!("../../../dist/sigmund.ico")),
         "/worker.js" => ("text/javascript", include_bytes!("../../../dist/worker.js")),
         "/sigmund.js" => (
             "text/javascript",

@@ -122,7 +122,7 @@ jobs:
         if: matrix.platform == 'linux-x86_64'
         run: |
           mkdir -p target/pages/sigmund
-          cp dist/*.js dist/*.wasm target/pages/sigmund/
+          cp dist/*.js dist/*.wasm dist/sigmund.ico target/pages/sigmund/
           sed 's/ data-server//g' dist/index.html > target/pages/sigmund/index.html
           python3 -m http.server 8765 --bind 127.0.0.1 --directory target/pages &
           pid=$!

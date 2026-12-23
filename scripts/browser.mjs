@@ -30,6 +30,11 @@ try {
     };
   });
   await page.goto(process.env.SIGMUND_TEST_URL || 'http://127.0.0.1:8080/');
+  await page.locator('link[rel="icon"]').evaluate(async link => {
+    const icon = new Image();
+    icon.src = link.href;
+    await icon.decode();
+  });
   // The viewer removes the loading indicator only after eframe starts.
   await page.locator('#scope').waitFor();
   await page.locator('#loading').waitFor({state: 'detached'});

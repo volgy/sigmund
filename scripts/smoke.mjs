@@ -56,8 +56,9 @@ try {
 
   writeFileSync(join(dir, 'server.toml'), 'bind = "127.0.0.1:0"\n[libraries]\nLab = "."\n');
   await check(['--config','server.toml'], async url => {
-    for (const [name, mime] of [['index.html','text/html'],['worker.js','text/javascript'],
-        ['sigmund.js','text/javascript'],['sigmund_bg.wasm','application/wasm']]) {
+    for (const [name, mime] of [['index.html','text/html'],['sigmund.ico','image/x-icon'],
+        ['worker.js','text/javascript'],['sigmund.js','text/javascript'],
+        ['sigmund_bg.wasm','application/wasm']]) {
       const res = await fetch(url + '/' + (name === 'index.html' ? '' : name));
       assert.equal(res.status, 200);
       assert.equal(res.headers.get('content-type').split(';')[0], mime);
