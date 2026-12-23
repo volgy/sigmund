@@ -3968,7 +3968,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sigmund"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "directories",
@@ -3994,7 +3994,7 @@ dependencies = [
 
 [[package]]
 name = "sigmund-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "js-sys",
@@ -4010,7 +4010,7 @@ dependencies = [
 
 [[package]]
 name = "sigmund-server"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4027,7 +4027,7 @@ dependencies = [
 
 [[package]]
 name = "sigmund-storage"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "aws-config",
