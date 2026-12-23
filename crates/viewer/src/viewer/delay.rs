@@ -9,7 +9,7 @@ use sigmund_core::delay::{
     Quality,
 };
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Hash)]
 enum Mode {
     Tdoa,
     Calibration,
@@ -245,7 +245,7 @@ impl Dialog {
             job: match norm {
                 Method::Global => Job::Delay(query),
                 Method::Overlap => Job::DelayOverlap(query),
-                Method::Calibration => Job::Calibration(query),
+                Method::Calibration => self.direction.calibration_job(query),
             },
         }) {
             Ok(()) => self.pending = Some((i, norm)),
@@ -306,7 +306,7 @@ impl Dialog {
     pub fn show(&mut self, ctx: &Context, scope: &mut Scope) -> bool {
         let n = self.query.end - self.query.start;
         let valid = (MIN_SAMPLES..=MAX_SAMPLES).contains(&n);
-        let mut height = 602. + self.rows.len() as f32 * 30.;
+        let mut height = 620. + self.rows.len() as f32 * 30.;
         if self.warning.is_some() {
             height += 92.;
         }
@@ -369,17 +369,7 @@ impl Dialog {
                         format!("Edit A–B to select {MIN_SAMPLES} to {limit} samples."),
                     );
                 } else {
-                    let height = ui.available_height().max(70.);
-                    ScrollArea::vertical().max_height(height).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        if let Some(centers) = &self.warning {
-                            center_banner(ui, centers);
-                        }
-                        if !scope.info.warning.is_empty() {
-                            ui.colored_label(GOLD, &scope.info.warning);
-                        }
-                        self.results(ui, scope);
-                    });
+                    self.results(ui, scope);
                 }
                 // The modal is centered, so moving one corner by dx changes
                 // the total width by 2 dx. Leave the grip outside the scroll area.
@@ -491,6 +481,10 @@ impl Dialog {
             self.query.max_lag = self.draft_limit;
             &[Method::Global, Method::Overlap]
         };
+        self.invalidate(scope, methods);
+    }
+
+    fn invalidate(&mut self, scope: &mut Scope, methods: &[Method]) {
         if self
             .pending
             .is_some_and(|(_, method)| methods.contains(&method))
@@ -511,24 +505,81 @@ impl Dialog {
         self.plot = Default::default();
     }
 
-    fn results(&mut self, ui: &mut Ui, scope: &mut Scope) {
-        let rate = scope.info.rate;
-        let previous = (self.mode, self.normalization, self.focus);
-        ui.horizontal_wrapped(|ui| {
-            controls::segment(ui, &mut self.mode, Mode::Tdoa, "TDoA");
-            controls::segment(ui, &mut self.mode, Mode::Calibration, "Calibration");
-            controls::segment(ui, &mut self.mode, Mode::Direction, "DF / Array").on_hover_text(
-                "Inspect relative phase, channel correlations and spatial modes. Add array geometry for MUSIC.",
-            );
+    fn tabs(&mut self, ui: &mut Ui) {
+        let previous = self.mode;
+        ui.add_space(3.);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            ui.spacing_mut().button_padding.x = 4.;
+            let width = ((ui.available_width() - 4.) / 3.).floor();
+            let glyph = Id::new("analysis_icon");
+            for (mode, icon, title, hint) in [
+                (Mode::Tdoa, Icon::Trace, "TDoA", "Measure arrival time differences by cross-correlation."),
+                (Mode::Calibration, Icon::Analysis, "Calibration", "Measure receiver delay, phase and gain using a common signal."),
+                (Mode::Direction, Icon::Cursor, "DF / Array", "Inspect relative phase, channel correlations and spatial modes. Add array geometry for MUSIC."),
+            ] {
+                let active = mode == previous;
+                let label = RichText::new(title).strong().size(15.).color(if active { ICE } else { PAPER });
+                let button = if width >= 118. {
+                    Button::new((Atom::custom(glyph, vec2(22., 16.)), label))
+                } else {
+                    Button::new(label)
+                };
+                let tab = button
+                    .selected(active)
+                    .frame_when_inactive(active)
+                    .min_size(vec2(width, 38.))
+                    .truncate()
+                    .corner_radius(CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 })
+                    .atom_ui(ui);
+                if let Some(rect) = tab.rect(glyph) {
+                    icon.paint(ui.painter(), rect, if active || tab.hovered() { ICE } else { MUTED });
+                }
+                let bar = Rect::from_min_max(
+                    tab.rect.left_bottom() - vec2(0., if active { 3. } else { 1. }),
+                    tab.rect.right_bottom(),
+                );
+                ui.painter().rect_filled(bar, 0., if active { ICE } else { LINE });
+                if tab.response.on_hover_text(hint).clicked() {
+                    self.mode = mode;
+                }
+            }
         });
-        if self.mode != previous.0 {
+        ui.add_space(4.);
+        if self.mode != previous {
             self.draft_limit = self.limit(self.active_method());
+            self.plot = Default::default();
         }
+    }
+
+    fn results(&mut self, ui: &mut Ui, scope: &mut Scope) {
+        self.tabs(ui);
+        ScrollArea::vertical()
+            .id_salt(self.mode)
+            .max_height(ui.available_height().max(70.))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if let Some(centers) = &self.warning {
+                    center_banner(ui, centers);
+                }
+                if !scope.info.warning.is_empty() {
+                    ui.colored_label(GOLD, &scope.info.warning);
+                }
+                self.tab_contents(ui, scope);
+            });
+    }
+
+    fn tab_contents(&mut self, ui: &mut Ui, scope: &mut Scope) {
+        let rate = scope.info.rate;
+        let previous = (self.normalization, self.focus);
         if self.mode == Mode::Direction {
             self.direction.show(ui, scope, self.query.reference);
             return;
         }
         self.delay_control(ui, scope);
+        if self.mode == Mode::Calibration {
+            self.calibration_controls(ui, scope);
+        }
         let norm = self.active_method();
         if let Some(bytes) = self.transfer[norm as usize] {
             self.plot = Default::default();
@@ -543,11 +594,8 @@ impl Dialog {
             });
             return;
         }
-        if self.mode == Mode::Calibration {
-            self.calibration_controls(ui, scope);
-        }
         table::show(ui, scope, &self.rows, &mut self.focus, norm, self.estimator);
-        if previous != (self.mode, self.normalization, self.focus) {
+        if previous != (self.normalization, self.focus) {
             self.plot = Default::default();
         }
         let row = &self.rows[self.focus];
@@ -586,7 +634,9 @@ impl Dialog {
                     ui.colored_label(GOLD, "No valid phase fit within Max delay. Check the bandwidth or widen the search.");
                 }
                 let n = self.query.end - self.query.start;
-                let height = (ui.available_height() - 64.).max(158.);
+                // Leave room for the phase controls and explanatory line below the plots.
+                let footer = if cal.is_some() { 78. } else { 64. };
+                let height = (ui.available_height() - footer).max(158.);
                 let plot_height = if cal.is_some() {
                     (height * 0.54).max(124.)
                 } else {
@@ -924,13 +974,43 @@ mod tests {
         assert!(dialog.estimator == Estimator::Correlation);
         click(&mut dialog, "Phase regression");
         assert!(dialog.estimator == Estimator::Regression);
-        click(&mut dialog, "Use for DF");
+        click(&mut dialog, "Establish calibration");
+        click(&mut dialog, "Inspect");
+        click(&mut dialog, "Inspect");
+        click(&mut dialog, "Replace");
+        click(&mut dialog, "Corrected IQ");
+        assert!(dialog.rows.iter().all(|r| r.calibration.is_none()));
+        let pair = DelayRequest {
+            reference: 4,
+            target: 2,
+            ..dialog.query
+        };
+        let Job::CalibrationResidual(_, [a, b]) = dialog.direction.calibration_job(pair) else {
+            panic!()
+        };
+        assert!((a.samples + 1.75).abs() < 0.001 && (b.samples + 0.625).abs() < 0.001);
+        click(&mut dialog, "Already calibrated");
+        assert!(matches!(
+            dialog.direction.calibration_job(pair),
+            Job::Calibration(_)
+        ));
+        click(&mut dialog, "Already calibrated");
+        click(&mut dialog, "Corrected IQ");
+        click(&mut dialog, "Original IQ");
+        // Restore a result for the plot's controls.
+        let query = DelayRequest {
+            target: 1,
+            max_lag: dialog.calibration_limit,
+            ..dialog.query
+        };
+        dialog.pending = Some((0, Method::Calibration));
+        dialog.receive(Some(Ok(session.analyze(Job::Calibration(query)).unwrap())));
         click(&mut dialog, "Coarse");
         assert!(dialog.coarse);
         click(&mut dialog, "TDoA");
         assert_eq!(dialog.draft_limit, 334);
         click(&mut dialog, "DF / Array");
-        assert!(frame(&mut dialog, vec![], "Calibrated").is_some());
+        click(&mut dialog, "Apply calibration");
         direction::test_saved_profile(&ctx, &mut scope, &session);
     }
 

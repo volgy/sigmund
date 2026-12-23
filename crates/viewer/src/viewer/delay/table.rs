@@ -89,6 +89,16 @@ pub(super) fn show(
     });
 }
 
+// Avoid hiding small residuals behind a signed zero in the calibration table.
+fn reading(value: f64, digits: usize, unit: &str, calibration: bool) -> String {
+    let digits = if calibration && value.abs() < 0.5 * 10f64.powi(-(digits as i32)) {
+        digits + 2
+    } else {
+        digits
+    };
+    format!("{value:+.digits$}{unit}")
+}
+
 fn delay_row(ui: &mut Ui, d: &Delay, rate: f64, cal: Option<CalibrationView>) {
     let (label, reason) = assessment(&d.quality);
     let fit = match cal {
@@ -102,13 +112,13 @@ fn delay_row(ui: &mut Ui, d: &Delay, rate: f64, cal: Option<CalibrationView>) {
         NO_FIT
     };
     if let Some((samples, phase)) = fit {
-        ui.monospace(format!("{samples:+.4}"))
+        ui.monospace(reading(samples, 4, "", cal.is_some()))
             .on_hover_text(SAMPLES);
         ui.monospace(axis_units(samples / rate, "s", 0.0001 / rate))
             .on_hover_text(DELAY);
         ui.monospace(meters(samples / rate))
             .on_hover_text(if cal.is_some() { EQUIVALENT } else { PATH });
-        ui.monospace(format!("{:+.2}°", phase.radians.to_degrees()))
+        ui.monospace(reading(phase.radians.to_degrees(), 2, "°", cal.is_some()))
             .on_hover_text(PHASE);
     } else {
         for _ in 0..4 {
@@ -116,7 +126,7 @@ fn delay_row(ui: &mut Ui, d: &Delay, rate: f64, cal: Option<CalibrationView>) {
         }
     }
     if let Some(c) = cal {
-        ui.monospace(format!("{:+.2} dB", c.data.gain_db))
+        ui.monospace(reading(c.data.gain_db, 2, " dB", true))
             .on_hover_text(GAIN);
         if let Some((_, phase)) = fit {
             ui.monospace(format!("{:.4}", phase.magnitude))

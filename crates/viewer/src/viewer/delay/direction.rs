@@ -1,9 +1,12 @@
 //! Geometry and saved receiver corrections live for one recording. A panel
 //! owns the matrices for one selection and reuses them as the user explores.
+mod calibration;
 mod geometry;
+mod manifold;
 mod matrix;
 mod plots;
 use super::*;
+use calibration::Profile;
 use geometry::Geometry;
 use sigmund_core::df::{self, Array, Modes, Offset, Scan, Selection};
 
@@ -50,14 +53,8 @@ pub(crate) struct Setup {
     geometry: Geometry,
     calibration: Option<Profile>,
     enabled: bool,
+    external: bool,
     sources: usize,
-}
-
-struct Profile {
-    center: f64,
-    band: Band,
-    offsets: Vec<Option<Offset>>,
-    label: String,
 }
 
 impl Setup {
@@ -73,89 +70,8 @@ impl Setup {
             matrix: matrix::Display::Complex,
             calibration: None,
             enabled: true,
+            external: false,
             sources: 1,
-        }
-    }
-}
-
-impl Dialog {
-    fn profile(&self, scope: &Scope) -> Result<Profile, &'static str> {
-        let q = self.query;
-        if self.warning.is_some() {
-            return Err("Calibration needs one known center frequency across all channels.");
-        }
-        let center = selection::channel_center(&scope.info.channels[q.reference], q.start, q.end)?;
-        let mut offsets = vec![None; scope.info.channels.len()];
-        offsets[q.reference] = Some(Offset::default());
-        for row in &self.rows {
-            let d = row.results[Method::Calibration as usize]
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .ok_or("Wait for all calibration measurements.")?;
-            if d.quality != Quality::Isolated {
-                return Err(
-                    "Use broadband calibration noise with an isolated peak for every target.",
-                );
-            }
-            let view = row
-                .view(Method::Calibration, self.estimator)
-                .ok_or("Missing receiver calibration.")?;
-            let (samples, phase) = view
-                .fit(d)
-                .ok_or("The estimator must resolve every target.")?;
-            offsets[row.channel] = Some(Offset {
-                samples,
-                radians: phase.radians as f32,
-                gain_db: view.data.gain_db as f32,
-            });
-        }
-        let label = format!(
-            "{} · {}–{} · {}",
-            scope.channel_label(q.reference),
-            units(q.start as f64 / scope.info.rate, "s"),
-            units(q.end as f64 / scope.info.rate, "s"),
-            if self.estimator == Estimator::Correlation {
-                "Correlation"
-            } else {
-                "Regression"
-            }
-        );
-        Ok(Profile {
-            center,
-            band: q.band,
-            offsets,
-            label,
-        })
-    }
-
-    pub(super) fn calibration_controls(&mut self, ui: &mut Ui, scope: &mut Scope) {
-        let ready = self.profile(scope);
-        let mut changed = false;
-        ui.horizontal_wrapped(|ui| {
-            let label = if scope.direction.calibration.is_some() { "Replace DF calibration" } else { "Use for DF" };
-            if ui
-                .add_enabled(ready.is_ok(), Button::new(label))
-                .on_disabled_hover_text(ready.as_ref().err().copied().unwrap_or_default())
-                .on_hover_text("Save receiver offsets for all DF / Array plots on this recording. Use a common injection. Calibrating on an emitter can erase its spatial phase.")
-                .clicked()
-            {
-                scope.direction.calibration = ready.ok();
-                scope.direction.enabled = true;
-                changed = true;
-            }
-            if let Some(cal) = &scope.direction.calibration {
-                ui.colored_label(ICE, format!("Saved for DF   {}", cal.label));
-                if ui.small_button("Clear").clicked() {
-                    scope.direction.calibration = None;
-                    changed = true;
-                }
-            }
-        });
-        if changed {
-            if self.direction.pending {
-                scope.backend.cancel();
-            }
-            self.direction = Panel::new(scope, self.query.start, self.query.end, self.query.band);
         }
     }
 }
@@ -181,6 +97,9 @@ pub(super) struct Panel {
     target: usize,
     scan: Option<Result<BearingPlot, String>>,
     show_setup: bool,
+    incompatible: Option<&'static str>,
+    inspect: bool,
+    residuals: bool,
 }
 
 impl Panel {
@@ -195,19 +114,15 @@ impl Panel {
                     selection::channel_center(&scope.info.channels[i], start, end) == Ok(hz)
                 })
             });
-        let offsets = scope.direction.calibration.as_ref().and_then(|profile| {
-            if Some(profile.center) != center
-                || (profile.band.center - band.center).abs() + band.width * 0.5
-                    > profile.band.width * 0.5 + 1e-12
-            {
-                return None;
+        let (offsets, incompatible) = match &scope.direction.calibration {
+            Some(profile) if !scope.direction.external => {
+                match profile.for_selection(&channels, center, band) {
+                    Ok(offsets) => (Some(offsets), None),
+                    Err(reason) => (None, Some(reason)),
+                }
             }
-            let mut a = [Offset::default(); df::MAX_CHANNELS];
-            for (i, &ch) in channels.iter().enumerate() {
-                a[i] = profile.offsets[ch]?;
-            }
-            Some(a)
-        });
+            _ => (None, None),
+        };
         let bytes = channels
             .iter()
             .map(|&i| scope.info.channels[i].frame_size as u64)
@@ -230,6 +145,9 @@ impl Panel {
             target: 0,
             scan: None,
             show_setup: false,
+            incompatible,
+            inspect: false,
+            residuals: false,
         }
     }
 
@@ -296,12 +214,19 @@ impl Panel {
             ui.spacing_mut().button_padding.x = 8.;
             config.view.selector(ui);
             ui.separator();
-            if let Some(cal) = &config.calibration
-                && self.selection.offsets.is_some()
-            {
-                changed |= ui.checkbox(&mut config.enabled, "Calibrated").on_hover_text(format!("Remove measured receiver delay, phase and gain in all four array plots.\n{}", cal.label)).changed();
+            if config.external {
+                ui.colored_label(ICE, "Already calibrated")
+                    .on_hover_text("Marked in Calibration. Using recorded IQ without additional correction.");
+            } else if let Some(cal) = &config.calibration && self.selection.offsets.is_some() {
+                changed |= ui.checkbox(&mut config.enabled, "Apply calibration")
+                    .on_hover_text(format!("Remove receiver delay, phase and gain in all array views.\n{}", cal.label))
+                    .changed();
+                if !config.enabled {
+                    ui.colored_label(GOLD, "Original IQ");
+                }
             } else {
-                ui.colored_label(MUTED, "Original IQ").on_hover_text("Measure common noise in Calibration and choose Use for DF.");
+                ui.colored_label(GOLD, "Original IQ")
+                    .on_hover_text("In Calibration, establish receiver offsets or mark externally corrected IQ as Already calibrated.");
             }
             if let Some(hz) = hz {
                 ui.colored_label(ICE, axis_units(hz, "Hz", 1.));
@@ -317,6 +242,7 @@ impl Panel {
                 ui.label("Sources").on_hover_text(hint);
                 changed |= ui.add(DragValue::new(&mut config.sources).range(1..=n - 1)).on_hover_text(hint).changed();
             });
+            config.geometry.status(ui, hz);
             if self.show_setup {
                 changed |= config.geometry.edit(ui, &labels, &self.channels, hz);
             }
@@ -334,9 +260,13 @@ impl Panel {
         if changed {
             self.scan = None;
         }
-        if config.calibration.is_some() && self.selection.offsets.is_none() {
-            ui.colored_label(GOLD, "Stored calibration does not cover these channels, tuning or band. Showing original IQ.");
-        } else if music && (self.selection.offsets.is_none() || !config.enabled) {
+        if let Some(reason) = self.incompatible {
+            ui.colored_label(
+                GOLD,
+                format!("Incompatible calibration. {reason} Showing original IQ."),
+            );
+        } else if !config.external && (self.selection.offsets.is_none() || !config.enabled) && music
+        {
             ui.colored_label(GOLD, "No receiver correction applied. Use phase-coherent, calibrated channels for bearings.");
         }
         if let Some(bytes) = self.transfer {
@@ -383,7 +313,7 @@ impl Panel {
                     .map_err(|e| e.to_string())?;
                 let points = match array {
                     Array::Positions(p) => Some(p),
-                    Array::Responses(_) => None,
+                    Array::Responses { .. } => None,
                 };
                 Ok(BearingPlot { scan, points })
             });
@@ -421,12 +351,7 @@ impl Panel {
             plots::channels(ui, m, &labels, reference, *focus);
         };
         let mut plot = |ui: &mut Ui| match (config.view, layout) {
-            (View::Music, Some(view)) => {
-                plots::scan(ui, &view.scan, sources);
-                if let Some(points) = &view.points {
-                    plots::geometry(ui, points, &labels);
-                }
-            }
+            (View::Music, Some(view)) => plots::scan(ui, &view.scan, sources),
             (View::Phasors, _) => plots::phasors(ui, m, &labels, reference, target),
             (View::Phase, _) => {
                 let phase = m.phase(target, reference).expect("distinct visible pair");
@@ -530,6 +455,28 @@ pub(super) fn test_saved_profile(
             output.drop_without_applying_deltas();
         }
     }
+    scope.direction.view = View::Music;
+    // Re-run the calibrated two-source measurement on a generated NPZ grid.
+    scope.direction.geometry.demo_model();
+    dialog.direction.scan = None;
+    dialog.direction.show_setup = true;
+    let output = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(970., 1200.))),
+            ..Default::default()
+        },
+        |ui| dialog.results(ui, scope),
+    );
+    for label in ["test.npz", "145.0°", "270.0°", "Amplitude"] {
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text()==label)),
+            "{label}"
+        );
+    }
+    output.drop_without_applying_deltas();
     scope.visible = vec![4, 0, 2];
     let subset = Panel::new(scope, q.start, q.end, q.band);
     assert_eq!(subset.selection.mask, 0b10101);

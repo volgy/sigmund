@@ -135,7 +135,7 @@ pub(super) fn scan(ui: &mut Ui, scan: &Scan, sources: usize) {
             p.text(center + dir * (r + 15.), Align2::CENTER_CENTER, format!("{a}°"), FontId::monospace(11.), MUTED);
         }
         let at = |i: usize| center + unit(scan.angle(i)) * r * (1. + (scan.db[i] - top) / (4. * ring)).clamp(0., 1.) as f32;
-        // Repeat north on an open path. Closed paths use unbounded miter
+        // Repeat the first sample on an open path. Closed paths use unbounded miter
         // joins in egui, which extend sharp MUSIC peaks far outside the plot.
         let path = (0..scan.db.len()).chain([0]).map(at).collect();
         p.add(Shape::line(path, Stroke::new(1.6, ICE)));
@@ -146,7 +146,7 @@ pub(super) fn scan(ui: &mut Ui, scan: &Scan, sources: usize) {
             let d = mouse - center;
             if d.length() <= r + 15. {
                 let a = d.x.atan2(-d.y).to_degrees().rem_euclid(360.);
-                let i = ((a / 360. * scan.db.len() as f32).round() as usize) % scan.db.len();
+                let i = scan.nearest(a.into());
                 p.line_segment([center, center + unit(scan.angle(i)) * r], Stroke::new(1., MUTED));
                 p.circle_filled(at(i), 3., PAPER);
                 response.on_hover_text_at_pointer(format!("{:.2}°   {:+.2} dB rel.", scan.angle(i), scan.db[i] - top));
@@ -161,31 +161,6 @@ pub(super) fn scan(ui: &mut Ui, scan: &Scan, sources: usize) {
                 ui.colored_label(GOLD, "Fewer distinct peaks than sources.");
             }
         });
-    });
-}
-
-pub(super) fn geometry(ui: &mut Ui, points: &[[f64; 2]], labels: &[String]) {
-    ui.collapsing("Physical layout", |ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 185.), Sense::hover());
-        let p = ui.painter();
-        let pos: Vec<_> = points
-            .iter()
-            .map(|[e, n]| pos2(*e as f32, -*n as f32))
-            .collect();
-        let bounds = Rect::from_points(&pos);
-        let scale = (rect.width() - 70.) / bounds.width().max(1e-12);
-        let scale = scale.min((rect.height() - 32.) / bounds.height().max(1e-12));
-        for (&xy, name) in pos.iter().zip(labels) {
-            let at = rect.center() + (xy - bounds.center()) * scale;
-            p.circle_filled(at, 4., ICE);
-            p.text(
-                at + vec2(0., -12.),
-                Align2::CENTER_CENTER,
-                name,
-                FontId::monospace(11.),
-                PAPER,
-            );
-        }
     });
 }
 

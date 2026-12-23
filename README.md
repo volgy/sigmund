@@ -172,7 +172,7 @@ Choose a demo on the start screen or at the bottom of **Open…**. Each generate
 | Phase at center | +32° | −48° | +105° | −76° |
 | Gain | +0.35 dB | −0.60 dB | +0.80 dB | −0.25 dB |
 
-The common noise injection bypasses antenna geometry. Between injections, narrowband emitters A, B and C arrive from 25°, 145° and 270° clockwise from north. Select one emitter in **DF / Array → Phasors** with **Calibrated** off to inspect its phase pattern including receiver errors. To remove these for direction finding, follow the [MUSIC walkthrough](#music-direction-finding).
+The common noise injection bypasses antenna geometry. Between injections, narrowband emitters A, B and C arrive from 25°, 145° and 270° clockwise from north. Select one emitter in **DF / Array → Phasors** with **Apply calibration** off to inspect its phase pattern including receiver errors. To remove these for direction finding, follow the [MUSIC walkthrough](#music-direction-finding).
 
 Both multichannel demos include two overlaps. A and B use separate bands, so you can isolate each by selecting its frequency range. Later, C retunes to B’s band. Compare the **B + C** interval with the individual signals on either side.
 
@@ -248,11 +248,15 @@ Feed the same broadband noise to all receivers through known paths, or try the [
 
 **Phase** is the target's rotation relative to the reference at the recording center. **Δ gain** compares their levels in the selected band, including noise. The gold marker shows the selected delay and **|r(d)|** shows the match there. **Peak / RMS** and **Assessment** describe the correlation peak, which can differ from the regression estimate.
 
-In **Coarse**, the gold line shows the phase slope and offset left after initial alignment. In **Final**, look for points clustered near zero. Curvature or ripples suggest that one delay and rotation may be inadequate. Repeat the measurement on a separate noise interval to check stability.
+In **Coarse**, the gold line shows the phase slope and offset left after initial alignment. In **Final**, look for points clustered near zero. Curvature or ripples suggest that one delay and rotation may be inadequate. Choose **Establish calibration** to save the current estimator's delay, phase and gain for every visible receiver. This enables corrections in **DF / Array** immediately. **Inspect** shows the saved reference, time interval, estimator, tuning, frequency coverage and per-channel offsets. Use **Replace** to update them from original IQ or **Clear** to remove them.
+
+**Original IQ** is the default for each new Calibration selection. To see remaining errors, optionally select another shared noise interval and switch to **Corrected IQ**. The table now measures residual delay, phase and gain. These results cannot overwrite your calibration. In the circular array demo, establish on 2–14 ms and try corrected IQ on 84–96 ms over the full band.
+
+If the recording was calibrated before loading, check **Already calibrated**. This applies to the entire open recording and bypasses saved offsets without deleting them. Unchecking it leaves DF corrections off until you choose **Apply calibration**. This setting records your assessment of the input. Sigmund cannot infer calibration from correlation strength.
 
 ### DF / Array
 
-Open **Delay & phase → DF / Array** to compare 2–8 visible receivers. **Calibrated** applies the saved receiver corrections to all four plots and the spatial modes. Turn it off to inspect the original IQ. Only MUSIC requires antenna geometry.
+Open **Delay & phase → DF / Array** to compare 2–8 visible receivers. **Apply calibration** applies the saved receiver corrections to all four plots and the spatial modes. Turn it off to inspect the original IQ. Only MUSIC requires antenna geometry.
 
 - **Phasors** shows each channel's zero-lag phase relative to the reference. Positive angles run counterclockwise. Length shows correlation magnitude. Choose a target to highlight its phasor and read the phase in degrees and radians.
 - **Phase vs. frequency** plots the selected pair's wrapped phase across the band. The gold line shows the phase of the band-wide complex sum. To check calibration, select a second common noise interval and look for points near zero with no slope.
@@ -263,20 +267,24 @@ Open **Delay & phase → DF / Array** to compare 2–8 visible receivers. **Cali
 
 Choose **DF / Array → MUSIC** for phase-coherent receivers. The [DF / Circular Array demo](#generated-demos) supplies the array geometry. Try this with all five channels visible.
 
-1. Select **2–14 ms** across the full bandwidth. In **Calibration**, wait for isolated peaks on every target and click **Use for DF**. Close the dialog.
-2. Select **16–24 ms, 912.44–912.56 MHz**. Open **DF / Array → MUSIC** with **Sources** set to **1**. Look for A at **25°**. Toggle **Calibrated** to see how receiver errors affect the scan.
+1. Select **2–14 ms** across the full bandwidth. In **Calibration**, wait for isolated peaks on every target and click **Establish calibration**. Close the dialog.
+2. Select **16–24 ms, 912.44–912.56 MHz**. Open **DF / Array → MUSIC** with **Sources** set to **1**. Look for A at **25°**. Toggle **Apply calibration** to see how receiver errors affect the scan.
 3. With calibration on, select **71–77 ms, 915.71–915.89 MHz**. Look for two dominant eigenvalues in **Spatial modes**. Set **Sources** to **2** to resolve B at **145°** and C at **270°**.
 
 **Sources** sets the number of independent signal modes. Click an eigenvalue to see its eigenvector. **Reference** affects the channel comparisons only. Gold dots mark the highest local peaks. Peak height measures agreement with the assumed signal subspace. It gives neither received power nor a probability of a correct bearing.
 
-For your own recording, start with **Correlation matrix** to inspect channel correlations and modes. In **MUSIC**, choose an array and verify the channel mapping in **Setup**. Hidden channels retain their element numbers.
+For your own recording, start with **Correlation matrix** to inspect channel correlations and modes. In **MUSIC**, choose an array and verify the channel mapping in **Setup**. **Physical layout** shows the array from above with north up, east to the right and equal scale on both axes. Hidden channels retain their element numbers.
 
 - **Circular · UCA** uses the physical element count, radius, heading of element 1 and winding order.
 - **Linear · ULA** uses spacing and axis heading. Mirror directions across the axis give identical responses.
-- **Custom positions** takes east and north coordinates in meters relative to any common origin.
-- **Steering model** accepts [complex voltage responses as JSON](docs/algorithms.md#steering-model-format). Paste the model and click **Load model**.
+- **Custom positions** lets you drag elements or enter exact east and north coordinates in meters. The first switch from a circular or linear array copies its positions. Subsequent visits preserve your edits. If elements overlap, select the channel in the table before dragging. **Snap** uses the fine grid for drags only. **Undo move** restores the last dragged position. **Fit** and **Zoom out** change only the view.
+- **Custom manifold → Load…** opens [generic NPZ, Alaris NPZ or JSON](docs/algorithms.md#steering-model-format) files. **Setup → Paste JSON** also accepts a table from the clipboard.
 
-Use a shared broadband injection through known paths to measure receiver errors. Calibrating on a distant emitter can remove the spatial phase needed for its bearing. Corrections apply only to DF selections covered by the saved channels, center and band. The geometry and calibration last for the open recording. The original IQ stays unchanged.
+For a custom manifold, **Inspect** shows each element’s amplitude, its phase relative to another element, or the similarity of other bearings to a test direction. A second similarity peak near one means the array may confuse those directions.
+
+For your own manifold, check the element order, frequency offset and elevation cut in **Setup**. A gold warning appears outside the sampled frequencies. The viewer still scans using the indicated model frequency. If your table already includes receiver errors, use the matching original IQ to avoid correcting them twice.
+
+Use a shared broadband injection through known paths to measure receiver errors. Calibrating on a distant emitter can remove the spatial phase needed for its bearing. Saved corrections are available in DF / Array and Calibration for selections covered by the saved channels, center and band. TDoA always uses the recorded IQ. The geometry and calibration last for the open recording. The original IQ stays unchanged.
 
 Bearings run clockwise from the configured north axis. Check array orientation, receiver synchronization and the [MUSIC assumptions](docs/algorithms.md#music-direction-finding) before interpreting a peak. Unknown or mismatched centers disable bearing estimation.
 

@@ -22,6 +22,31 @@ pub struct Offset {
     pub gain_db: f32,
 }
 
+impl Offset {
+    /// Invert the receiver response on consecutive FFT-shifted bins.
+    /// DF and residual calibration must use the same baseband phase convention.
+    pub(crate) fn correct(self, bins: &mut [Complex32], start: usize, m: usize) -> Result<()> {
+        ensure!(
+            self.samples.abs() <= MAX_SAMPLES as f64
+                && self.radians.is_finite()
+                && self.gain_db.abs() <= 600.,
+            "Invalid receiver correction"
+        );
+        let omega = TAU / m as f64;
+        let first = start as f64 - (m / 2) as f64;
+        let mut z = C::from_polar(
+            10f64.powf(-f64::from(self.gain_db) / 20.),
+            omega * first * self.samples - f64::from(self.radians),
+        );
+        let advance = C::from_polar(1., omega * self.samples);
+        for sample in bins {
+            *sample *= Complex32::new(z.re as f32, z.im as f32);
+            z *= advance;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Selection {
     pub start: u64,
@@ -111,24 +136,8 @@ impl Session {
         }
         let raw = covariance(&spectra);
         let corrected = if let Some(offsets) = q.offsets {
-            let omega = TAU / m as f64;
-            let first = bins.start as f64 - (m / 2) as f64;
             for (data, offset) in spectra.iter_mut().zip(offsets) {
-                ensure!(
-                    offset.samples.abs() <= MAX_SAMPLES as f64
-                        && offset.radians.is_finite()
-                        && offset.gain_db.abs() <= 600.,
-                    "Invalid receiver correction"
-                );
-                let mut z = C::from_polar(
-                    10f64.powf(-f64::from(offset.gain_db) / 20.),
-                    omega * first * offset.samples - f64::from(offset.radians),
-                );
-                let advance = C::from_polar(1., omega * offset.samples);
-                for sample in data {
-                    *sample *= Complex32::new(z.re as f32, z.im as f32);
-                    z *= advance;
-                }
+                offset.correct(data, bins.start, m)?;
             }
             Some(covariance(&spectra))
         } else {
@@ -261,12 +270,16 @@ fn eigensystem(covariance: Vec<Vec<C>>, groups: Vec<Vec<[f32; 2]>>) -> Result<Mo
 pub enum Array {
     /// East and north offsets in meters in measurement channel order.
     Positions(Vec<[f64; 2]>),
-    /// Complex voltage vectors on a uniform clockwise grid starting at 0°.
-    Responses(Vec<Vec<C>>),
+    /// Complex receive vectors on a sorted clockwise grid in degrees.
+    Responses {
+        azimuths: Vec<f64>,
+        rows: Vec<Vec<C>>,
+    },
 }
 
 #[derive(Debug)]
 pub struct Scan {
+    azimuths: Vec<f64>,
     pub db: Vec<f64>,
     /// Local maxima, sorted by descending pseudospectrum.
     pub peaks: Vec<usize>,
@@ -274,7 +287,20 @@ pub struct Scan {
 
 impl Scan {
     pub fn angle(&self, i: usize) -> f64 {
-        360. * i as f64 / self.db.len() as f64
+        self.azimuths[i]
+    }
+
+    /// The two neighbors of north may lie on opposite sides of the wrap.
+    pub fn nearest(&self, degrees: f64) -> usize {
+        let a = degrees.rem_euclid(360.);
+        let n = self.azimuths.len();
+        let next = self.azimuths.partition_point(|&v| v < a) % n;
+        let prev = (next + n - 1) % n;
+        if (self.angle(next) - a).rem_euclid(360.) <= (a - self.angle(prev)).rem_euclid(360.) {
+            next
+        } else {
+            prev
+        }
     }
 }
 
@@ -343,7 +369,7 @@ impl Modes {
             db.push(-10. * (leakage / norm).clamp(1e-12, 1.).log10());
             Ok(())
         };
-        match array {
+        let azimuths = match array {
             Array::Positions(points) => {
                 let mut a = vec![C::default(); n];
                 ensure!(
@@ -357,24 +383,33 @@ impl Modes {
                     }
                     project(&a)?;
                 }
+                (0..3600).map(|i| i as f64 / 10.).collect()
             }
-            Array::Responses(rows) => {
+            Array::Responses { azimuths, rows } => {
                 ensure!(
-                    (3..=36000).contains(&rows.len()),
-                    "Expected 3–36000 azimuths"
+                    (3..=36000).contains(&rows.len())
+                        && rows.len() == azimuths.len()
+                        && azimuths.iter().all(|a| (0.0..360.0).contains(a))
+                        && azimuths.windows(2).all(|a| a[0] < a[1]),
+                    "Expected 3–36000 increasing azimuths in [0°, 360°)"
                 );
                 for row in rows {
                     project(row)?;
                 }
+                azimuths.clone()
             }
-        }
+        };
         let len = db.len();
         let mut peaks: Vec<_> = (0..len)
             .filter(|&i| db[i] > db[(i + len - 1) % len] && db[i] >= db[(i + 1) % len])
             .collect();
         peaks.sort_by(|&i, &j| db[j].total_cmp(&db[i]));
         ensure!(!peaks.is_empty(), "No distinct directional peak");
-        Ok(Scan { db, peaks })
+        Ok(Scan {
+            azimuths,
+            db,
+            peaks,
+        })
     }
 }
 
@@ -466,6 +501,32 @@ mod tests {
                 .sqrt();
             assert!(rms.to_degrees() < 0.2);
         }
+        // A different measurement reference still needs both original
+        // channel corrections, even if the calibration reference is hidden.
+        for (reference, target) in [(0, 1), (0, 2), (0, 3), (0, 4), (4, 2)] {
+            let request = DelayRequest {
+                reference,
+                target,
+                start: q.start,
+                end: q.end,
+                band: q.band,
+                max_lag: 32,
+            };
+            let pair = [corrections[reference], corrections[target]];
+            let Reply::Calibration(d, c) = session
+                .analyze(Job::CalibrationResidual(request, pair))
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert!(d.samples.abs() < 0.001 && d.aligned.radians.to_degrees().abs() < 0.03);
+            assert!(c.gain_db.abs() < 0.005);
+            let fit = c.regression.unwrap();
+            assert!(fit.samples.abs() < 0.001 && fit.phase.radians.to_degrees().abs() < 0.03);
+            let z = corrected.correlation(target, reference);
+            assert!((d.synced.radians - z.arg()).abs() < 1e-5);
+            assert!((d.synced.magnitude - z.norm()).abs() < 1e-5);
+        }
         let r = 0.4 * LIGHT_SPEED / 915e6;
         let layout = Array::Positions(
             (0..5)
@@ -525,15 +586,22 @@ mod tests {
         assert!(m.music(&array, LIGHT_SPEED, 2).is_err());
 
         // An arbitrary common complex scale on the matching row cancels.
-        let array = Array::Responses(vec![
-            vec![2. * C::I, 2. * C::I * double(voltage)],
-            vec![C::ONE, C::I],
-            vec![C::ONE, -C::ONE],
-            vec![C::ONE, -C::I],
-        ]);
+        let array = Array::Responses {
+            azimuths: vec![3., 72., 201., 350.],
+            rows: vec![
+                vec![2. * C::I, 2. * C::I * double(voltage)],
+                vec![C::ONE, C::I],
+                vec![C::ONE, -C::ONE],
+                vec![C::ONE, -C::I],
+            ],
+        };
         let scan = m.music(&array, LIGHT_SPEED, 1).unwrap();
         assert_eq!(scan.peaks[0], 0);
         assert_eq!(scan.db[0], 120.);
+        assert_eq!(scan.angle(scan.peaks[0]), 3.);
+        assert_eq!(scan.nearest(359.), 0);
+        assert_eq!(scan.nearest(-8.), 3);
+        assert_eq!(scan.nearest(80.), 1);
         let white = covariance(&[
             vec![Complex32::ONE, Complex32::ZERO],
             vec![Complex32::ZERO, Complex32::ONE],

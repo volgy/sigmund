@@ -150,6 +150,8 @@ pub enum Job {
     DelayOverlap(DelayRequest),
     Calibration(DelayRequest),
     Direction(crate::df::Selection),
+    /// Measure residuals after removing the reference and target receiver errors.
+    CalibrationResidual(DelayRequest, [crate::df::Offset; 2]),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -334,9 +336,10 @@ impl Session {
 
     pub fn analyze(&self, job: Job) -> Result<Reply> {
         match job {
-            Job::Delay(q) => self.delay(q, Method::Global),
-            Job::DelayOverlap(q) => self.delay(q, Method::Overlap),
-            Job::Calibration(q) => self.delay(q, Method::Calibration),
+            Job::Delay(q) => self.delay(q, Method::Global, None),
+            Job::DelayOverlap(q) => self.delay(q, Method::Overlap, None),
+            Job::Calibration(q) => self.delay(q, Method::Calibration, None),
+            Job::CalibrationResidual(q, pair) => self.delay(q, Method::Calibration, Some(pair)),
             Job::Direction(q) => Ok(Reply::Direction(self.direction(q)?)),
             Job::Annotations(mask) => {
                 ensure!(

@@ -1,5 +1,6 @@
+mod layout;
 use super::*;
-use df::Voltage;
+use manifold::Manifold;
 use sigmund_core::recording::Demo;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -17,45 +18,8 @@ impl Kind {
             Self::Circular => "Circular · UCA",
             Self::Linear => "Linear · ULA",
             Self::Custom => "Custom positions",
-            Self::Model => "Steering model",
+            Self::Model => "Custom manifold",
         }
-    }
-}
-
-struct Pattern {
-    low: f64,
-    high: f64,
-    rows: Vec<Vec<Voltage>>,
-}
-
-impl Pattern {
-    fn parse(text: &str) -> Result<Self, String> {
-        let mut doc: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let low = doc["min_hz"].as_f64().ok_or("Expected min_hz")?;
-        let high = doc["max_hz"].as_f64().ok_or("Expected max_hz")?;
-        if low <= 0. || high < low {
-            return Err("Invalid RF frequency range".into());
-        }
-        let raw: Vec<Vec<[f64; 2]>> =
-            serde_json::from_value(doc["responses"].take()).map_err(|e| e.to_string())?;
-        if !(3..=36000).contains(&raw.len()) {
-            return Err("Provide 3–36000 evenly spaced azimuths.".into());
-        }
-        let n = raw[0].len();
-        if !(2..=64).contains(&n)
-            || raw
-                .iter()
-                .any(|r| r.len() != n || r.iter().all(|v| *v == [0., 0.]))
-        {
-            return Err(
-                "Each direction needs the same 2–64 element voltages and nonzero energy.".into(),
-            );
-        }
-        let rows = raw
-            .into_iter()
-            .map(|r| r.into_iter().map(|[re, im]| Voltage::new(re, im)).collect())
-            .collect();
-        Ok(Self { low, high, rows })
     }
 }
 
@@ -69,9 +33,8 @@ pub(super) struct Geometry {
     // Physical element numbers, independent of visibility and reference.
     slots: Vec<usize>,
     xy: Vec<[f64; 2]>,
-    text: String,
-    model: Option<Pattern>,
-    error: Option<String>,
+    layout: layout::Editor,
+    model: Manifold,
 }
 
 impl Geometry {
@@ -95,10 +58,15 @@ impl Geometry {
             reverse: false,
             slots: (0..count).collect(),
             xy: vec![[0., 0.]; count],
-            text: String::new(),
-            model: None,
-            error: None,
+            layout: layout::Editor::default(),
+            model: Manifold::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn demo_model(&mut self) {
+        self.kind = Kind::Model;
+        self.model.demo();
     }
 
     pub(super) fn specified(&self) -> bool {
@@ -106,7 +74,7 @@ impl Geometry {
     }
 
     pub(super) fn selector(&mut self, ui: &mut Ui, open: &mut bool) -> bool {
-        let prev = self.kind;
+        let mut next = self.kind;
         ui.label("Array");
         ComboBox::from_id_salt("layout")
             .width(146.)
@@ -119,20 +87,48 @@ impl Geometry {
                     Kind::Custom,
                     Kind::Model,
                 ] {
-                    ui.selectable_value(&mut self.kind, k, k.label());
+                    ui.selectable_value(&mut next, k, k.label());
                 }
             });
-        if prev != self.kind {
+        let switched = next != self.kind;
+        if switched {
+            self.switch(next);
             *open = self.kind != Kind::Unspecified;
         }
         if self.kind != Kind::Unspecified && ui.selectable_label(*open, "Setup").clicked() {
             *open = !*open;
         }
-        prev != self.kind
+        let changed = self.kind == Kind::Model && self.model.toolbar(ui, open);
+        changed || switched
+    }
+
+    fn switch(&mut self, next: Kind) {
+        // Seed a new custom layout from a parametric one exactly once. Preserve
+        // the physical channel assignments, including channels currently hidden.
+        if next == Kind::Custom && !self.layout.initialized {
+            if matches!(self.kind, Kind::Circular | Kind::Linear) {
+                self.xy = (0..self.xy.len()).map(|ch| self.position(ch)).collect();
+            }
+            self.layout.initialized = true;
+        }
+        self.kind = next;
+    }
+
+    pub(super) fn status(&self, ui: &mut Ui, hz: Option<f64>) {
+        if self.kind == Kind::Model {
+            self.model.status(ui, hz);
+        }
     }
 
     fn position(&self, ch: usize) -> [f64; 2] {
-        let slot = self.slots[ch] as f64;
+        if self.kind == Kind::Custom {
+            return self.xy[ch];
+        }
+        self.element(self.slots[ch])
+    }
+
+    fn element(&self, slot: usize) -> [f64; 2] {
+        let slot = slot as f64;
         let sign = if self.reverse { -1. } else { 1. };
         let (angle, r) = match self.kind {
             Kind::Circular => (
@@ -140,7 +136,7 @@ impl Geometry {
                 self.radius,
             ),
             Kind::Linear => (self.angle, sign * slot * self.spacing),
-            _ => return self.xy[ch],
+            _ => unreachable!("Only parametric arrays have numbered positions"),
         };
         let (e, n) = angle.to_radians().sin_cos();
         [e * r, n * r]
@@ -156,102 +152,107 @@ impl Geometry {
         let mut dirty = false;
         controls::inset().inner_margin(9).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            if self.kind == Kind::Custom {
-                ui.label("Horizontal coordinates in meters relative to a common origin");
-                Grid::new("coordinates").show(ui, |ui| {
-                    for t in ["Channel", "East (m)", "North (m)"] {
-                        ui.colored_label(MUTED, t);
-                    }
-                    ui.end_row();
-                    for (&ch, name) in channels.iter().zip(labels) {
-                        ui.label(name);
-                        for x in &mut self.xy[ch] {
-                            dirty |= ui.add(DragValue::new(x).speed(0.001).range(-1e6..=1e6).max_decimals(8)).changed();
-                        }
-                        ui.end_row();
-                    }
-                });
-                return;
-            }
             if self.kind == Kind::Model {
-                ui.label("Paste steering voltages as JSON. Rows start at north and advance clockwise in equal steps over one turn.");
-                ScrollArea::vertical().id_salt("model_input").max_height(94.).show(ui, |ui| {
-                    ui.add(
-                        TextEdit::multiline(&mut self.text)
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(3)
-                            .code_editor()
-                            .hint_text(r#"{"min_hz":900000000,"max_hz":930000000,"responses":[[[1,0],[0,1]], …]}"#),
-                    );
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(!self.text.trim().is_empty(), Button::new("Load model")).clicked() {
-                        match Pattern::parse(&self.text) {
-                            Ok(model) => {
-                                self.model = Some(model);
-                                self.text.clear();
-                                self.error = None;
-                                dirty = true;
-                            }
-                            Err(e) => {
-                                self.model = None;
-                                self.error = Some(e);
-                                dirty = true;
-                            }
-                        }
-                    }
-                    if let Some(model) = &self.model {
-                        ui.colored_label(ICE, format!("Loaded   {} bearings · {} elements · {}–{}", model.rows.len(), model.rows[0].len(), units(model.low, "Hz"), units(model.high, "Hz")));
-                    }
-                });
-                if let Some(err) = &self.error {
-                    ui.colored_label(GOLD, err);
+                dirty |= self.model.edit(ui);
+                if self.model.loaded() {
+                    dirty |= self.mapping(ui, labels, channels);
+                    self.model.inspect(ui, hz, &self.mapped(channels));
                 }
+            } else if ui.available_width() >= 665. {
+                ui.columns(2, |cols| {
+                    dirty |= self.parameters(&mut cols[0], labels, channels, hz);
+                    dirty |= self.layout_plot(&mut cols[1], labels, channels);
+                });
             } else {
-                let circular = self.kind == Kind::Circular;
-                ui.horizontal_wrapped(|ui| {
-                    if circular {
-                        ui.label("Elements").on_hover_text("Count physical elements, including hidden channels.");
-                        dirty |= ui.add(DragValue::new(&mut self.count).range(2..=64)).changed();
-                    }
-                    let (title, length) = if circular { ("Radius", &mut self.radius) } else { ("Spacing", &mut self.spacing) };
-                    ui.label(title);
-                    dirty |= ui.add(DragValue::new(length).range(1e-6..=1e6).speed(0.001).max_decimals(8).suffix(" m")).changed();
-                    if let Some(f) = hz {
-                        let mut wavelengths = *length * f / df::LIGHT_SPEED;
-                        if ui
-                            .add(DragValue::new(&mut wavelengths).range(1e-6..=1e6).speed(0.001).max_decimals(6).suffix(" λ"))
-                            .on_hover_text("Converted to meters at this selection’s RF center. Physical dimensions stay fixed when retuning.")
-                            .changed()
-                        {
-                            *length = wavelengths * df::LIGHT_SPEED / f;
-                            dirty = true;
-                        }
-                    }
-                    ui.label(if circular { "Element 1" } else { "Axis" }).on_hover_text("Clockwise from north. Without a known heading the scan is relative to the array.");
-                    dirty |= ui.add(DragValue::new(&mut self.angle).range(-360.0..=360.).suffix("°")).changed();
-                    dirty |= ui.checkbox(&mut self.reverse, if circular { "Counterclockwise" } else { "Reverse axis" }).changed();
-                });
+                dirty |= self.parameters(ui, labels, channels, hz);
+                ui.separator();
+                dirty |= self.layout_plot(ui, labels, channels);
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Element mapping").on_hover_text("Assign each recorded channel to its one-based physical element number.");
-                for (&ch, name) in channels.iter().zip(labels) {
-                    ui.label(name);
-                    let mut slot = self.slots[ch] + 1;
-                    if ui.add(DragValue::new(&mut slot).range(1..=64)).changed() {
-                        self.slots[ch] = slot - 1;
-                        dirty = true;
-                    }
-                }
-                if ui.small_button("Reset order").clicked() {
-                    for (i, s) in self.slots.iter_mut().enumerate() {
-                        *s = i;
-                    }
-                    dirty = true;
-                }
-            });
         });
         dirty
+    }
+
+    fn parameters(
+        &mut self,
+        ui: &mut Ui,
+        labels: &[String],
+        channels: &[usize],
+        hz: Option<f64>,
+    ) -> bool {
+        if self.kind == Kind::Custom {
+            return self.layout.table(ui, labels, channels, &mut self.xy);
+        }
+        let mut dirty = false;
+        let circular = self.kind == Kind::Circular;
+        ui.horizontal_wrapped(|ui| {
+            if circular {
+                ui.label("Elements").on_hover_text("Count physical elements, including hidden channels.");
+                dirty |= ui.add(DragValue::new(&mut self.count).range(2..=64)).changed();
+            }
+            let (title, length) = if circular {
+                ("Radius", &mut self.radius)
+            } else {
+                ("Spacing", &mut self.spacing)
+            };
+            ui.label(title);
+            dirty |= ui.add(DragValue::new(length).range(1e-6..=1e6).speed(0.001).max_decimals(8).suffix(" m")).changed();
+            if let Some(f) = hz {
+                let mut wavelengths = *length * f / df::LIGHT_SPEED;
+                if ui.add(DragValue::new(&mut wavelengths).range(1e-6..=1e6).speed(0.001).max_decimals(6).suffix(" λ"))
+                    .on_hover_text("Converted to meters at this selection’s RF center. Physical dimensions stay fixed when retuning.")
+                    .changed()
+                {
+                    *length = wavelengths * df::LIGHT_SPEED / f;
+                    dirty = true;
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(if circular { "Element 1" } else { "Axis" }).on_hover_text("Clockwise from north. Without a known heading the scan is relative to the array.");
+            dirty |= ui.add(DragValue::new(&mut self.angle).range(-360.0..=360.).suffix("°")).changed();
+            dirty |= ui.checkbox(&mut self.reverse, if circular { "Counterclockwise" } else { "Reverse axis" }).changed();
+        });
+        ui.separator();
+        dirty | self.mapping(ui, labels, channels)
+    }
+
+    fn mapping(&mut self, ui: &mut Ui, labels: &[String], channels: &[usize]) -> bool {
+        let mut dirty = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Element mapping").on_hover_text(
+                "Assign each recorded channel to its one-based physical element number.",
+            );
+            if ui.small_button("Reset order").clicked() {
+                for (i, s) in self.slots.iter_mut().enumerate() {
+                    *s = i;
+                }
+                dirty = true;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (&ch, name) in channels.iter().zip(labels) {
+                let width = if self.kind == Kind::Model { 110. } else { 82. };
+                if ui.available_size_before_wrap().x < width {
+                    ui.end_row();
+                }
+                ui.label(name);
+                if self.kind == Kind::Model {
+                    dirty |= self.model.map(ui, ch, &mut self.slots[ch]);
+                    continue;
+                }
+                let mut slot = self.slots[ch] + 1;
+                if ui.add(DragValue::new(&mut slot).range(1..=64)).changed() {
+                    self.slots[ch] = slot - 1;
+                    dirty = true;
+                }
+            }
+        });
+
+        dirty
+    }
+
+    fn mapped(&self, channels: &[usize]) -> Vec<usize> {
+        channels.iter().map(|&ch| self.slots[ch]).collect()
     }
 
     pub(super) fn response(
@@ -274,6 +275,9 @@ impl Geometry {
                 if self.kind == Kind::Circular && slot >= self.count {
                     return Err("Element number exceeds the physical array size.".into());
                 }
+                if slot >= 64 {
+                    return Err("Element numbers must be in 1–64.".into());
+                }
                 if used & (1u64 << slot) != 0 {
                     return Err("Assign a different element to each channel.".into());
                 }
@@ -281,26 +285,7 @@ impl Geometry {
             }
         }
         if self.kind == Kind::Model {
-            let model = self
-                .model
-                .as_ref()
-                .ok_or("Load a steering model in Setup.")?;
-            if !(model.low..=model.high).contains(&hz) {
-                return Err("Selected RF center is outside the model range.".into());
-            }
-            if channels
-                .iter()
-                .any(|&ch| self.slots[ch] >= model.rows[0].len())
-            {
-                return Err("Check element mapping against the loaded model.".into());
-            }
-            return Ok(Array::Responses(
-                model
-                    .rows
-                    .iter()
-                    .map(|r| channels.iter().map(|&ch| r[self.slots[ch]]).collect())
-                    .collect(),
-            ));
+            return self.model.build(&self.mapped(channels), hz);
         }
         let points: Vec<_> = channels.iter().map(|&ch| self.position(ch)).collect();
         if points
@@ -366,13 +351,15 @@ mod tests {
         g.reverse = true;
         assert!(g.position(1)[0] < 0.);
         g.reverse = false;
-        g.xy = (0..5).map(|i| g.position(i)).collect();
-        g.kind = Kind::Custom;
+        g.switch(Kind::Custom);
         assert_eq!(g.build(subset, hz).unwrap(), uca);
         assert!(g.build(subset, None).is_err());
         g.xy[4] = g.xy[0];
         assert!(g.build(subset, hz).is_err());
-        g.kind = Kind::Linear;
+        g.switch(Kind::Circular);
+        g.switch(Kind::Custom);
+        assert_eq!(g.xy[4], g.xy[0]);
+        g.switch(Kind::Linear);
         g.spacing = 0.125;
         assert_eq!(
             g.build(subset, hz).unwrap(),
@@ -382,25 +369,5 @@ mod tests {
         assert!(g.build(subset, hz).is_err());
         g.kind = Kind::Unspecified;
         assert!(g.response(subset, hz).is_none());
-    }
-
-    #[test]
-    fn steering_model_follows_mapping_and_rf_range() {
-        let mut g = Geometry::new(&demo_recording());
-        g.kind = Kind::Model;
-        let text = r#"{"min_hz":900000000,"max_hz":930000000,"responses":[
-            [[1,0],[1,0]],[[1,0],[0,1]],[[1,0],[1,0]],[[1,0],[0,-1]]
-        ]}"#;
-        g.model = Some(Pattern::parse(text).unwrap());
-        assert!(g.build(&[0, 2], Some(915e6)).is_err());
-        g.slots[0] = 1;
-        g.slots[2] = 0;
-        assert!(g.build(&[0, 2], Some(890e6)).is_err());
-        let Array::Responses(rows) = g.build(&[0, 2], Some(915e6)).unwrap() else {
-            panic!()
-        };
-        assert_eq!(rows[1], [Voltage::I, Voltage::ONE]);
-        assert!(Pattern::parse(&text.replace("[0,1]", "[0,1],[1,0]")).is_err());
-        assert!(Pattern::parse("{}").is_err());
     }
 }

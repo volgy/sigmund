@@ -330,7 +330,7 @@ fn uca(data: &mut [Vec<C>], notes: &mut Vec<Annotation>, rng: &mut Noise) {
         turns: degrees / 360.,
     });
     let mut calibration = String::from(
-        "Shared noise bypasses the antennas. Select the full band in Calibration with CH0 as reference, then choose Use for DF.",
+        "Shared noise bypasses the antennas. Select the full band in Calibration with CH0 as reference, then choose Establish calibration. To measure residuals, select the second injection and choose Corrected IQ.",
     );
     for (ch, (lag, degrees, gain_db)) in RECEIVERS.iter().enumerate().skip(1) {
         calibration.push_str(&format!(
@@ -377,7 +377,7 @@ fn uca(data: &mut [Vec<C>], notes: &mut Vec<Annotation>, rng: &mut Noise) {
             (360. * turns + 180.).rem_euclid(360.) - 180.
         });
         let comment = format!(
-            "Emitter {name} at {bearing}° clockwise from north. With CH0 as reference and Calibrated off, DF / Array → Phasors should show about {:+.0}°, {:+.0}°, {:+.0}°, {:+.0}° for CH1–4, including receiver errors.",
+            "Emitter {name} at {bearing}° clockwise from north. With CH0 as reference and Apply calibration off, DF / Array → Phasors should show about {:+.0}°, {:+.0}°, {:+.0}°, {:+.0}° for CH1–4, including receiver errors.",
             degrees[1], degrees[2], degrees[3], degrees[4]
         );
         (format!("{name} · {bearing}°"), comment)

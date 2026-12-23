@@ -3,7 +3,7 @@
 This reference defines the quantities Sigmund measures, their units and the assumptions behind them. The [viewer guide](../README.md#first-measurement) covers controls and workflows.
 
 - [Delay and phase](#delay-and-phase) · [Global and Overlap](#correlation-normalization) · [Fractional delay](#correlation-estimator) · [Phase regression](#phase-regression) · [Diagnostics](#peak-diagnostics)
-- [MUSIC direction finding](#music-direction-finding) · [Signal and noise modes](#signal-and-noise-modes) · [Steering model](#steering-model-format)
+- [MUSIC direction finding](#music-direction-finding) · [Signal and noise modes](#signal-and-noise-modes) · [Custom manifolds](#steering-model-format) · [Angular ambiguity](#inspecting-a-manifold)
 - [Spectra and time traces](#spectra-and-time-traces) · [Welch PSD](#welch-power-spectral-density) · [Selected band](#selected-band-and-time-traces)
 
 ## Delay and phase
@@ -217,6 +217,12 @@ $$
 
 This removes the measured hardware slope and intercept. A common phase or delay applied to every channel cancels in the outer product. The correction assumes stable receiver paths and known injection phases. A change in tuning or a clock slip can invalidate it. The finite observation window still limits the overlap between delayed signals.
 
+The **uncalibrated warning** reports the correction state. It cannot diagnose synchronization from IQ alone. Saving offsets requires one shared known center, an isolated correlation peak and a valid fit for each target. Reuse requires the same tuning, a selection fully inside the calibrated frequency band and saved offsets for all visible channels. A subset can omit the original reference because its common phase and delay cancel. If these checks fail, the panel uses original IQ and reports why. **Already calibrated** declares an external correction and bypasses the saved offsets. Neither setting tests for drift.
+
+In **Calibration → Corrected IQ**, apply the same correction to both channels before computing their in-band powers and fitting the pair. The displayed gain uses corrected powers. The delay and phase estimates measure what remains relative to the current reference, which may differ from the reference used to establish the calibration. For a pair with target $i$ and current reference $j$, the remaining delay equals the observed delay minus $(d_i-d_j)$ under the linear model. Phase follows the same difference rule modulo $2\pi$ and gain follows it in dB.
+
+**Final** removes the newly fitted residual delay and phase as well. Use the table to read these residuals, or **DF / Array → Phase vs. frequency** with corrections applied to see the phase before that additional fit. A measurement on the original calibration interval reuses the fitting data. A separate injection can reveal changes in the receiver paths.
+
 Form the column $\mathbf z_k$ in channel order. Integrate in-band power and normalize once by total power,
 
 $$
@@ -248,6 +254,14 @@ $$
 
 The plus sign follows from earlier arrival at elements closer to the source. Translation adds only a common phase. A circular array places element $m$ at radius $r$ and heading $\alpha\pm 2\pi(m-1)/M_a$ for $M_a$ physical elements. A linear array places it at signed distance $\pm(m-1)s$ along the heading. Element numbers are one-based and remain fixed when channels are hidden.
 
+The physical layout uses equal east and north scales. A displacement of one element by $(\Delta x,\Delta y)$ changes its modeled phase by
+
+$$
+\Delta\phi(\theta)=\frac{2\pi f_0}{c}(\Delta x\sin\theta+\Delta y\cos\theta).
+$$
+
+At 915 MHz, a 1 cm position error along the arrival direction produces about 11° of phase error. Use measured phase-center coordinates for quantitative work. The scan uses the stored positions in meters independently of the plot scale.
+
 For each steering vector $a$, the plotted MUSIC score in dB is
 
 $$
@@ -256,11 +270,58 @@ $$
 
 The outer ring is the maximum. Four rings cover the score range in equal dB steps, rounded up to a multiple of 5 dB per ring. The strongest $D$ local maxima on the circular grid are candidates, including any aliases or sidelobes. The 0.1° ideal-array grid determines sampling resolution. Actual bearing error depends on the data and model. A high score alone gives no confidence interval.
 
-This is a horizontal far-field approximation with identical ideal elements unless a steering model is supplied. For bandwidth $B$ and aperture diameter $A$, the maximum phase change across the band is bounded by $2\pi BA/c$. The viewer warns when $BA/c>0.1$. A linear array cannot distinguish mirror directions, and sparse layouts can give multiple equivalent peaks. The nearest-neighbor half-wavelength warning cannot rule out all ambiguities.
+This is a horizontal far-field approximation with identical ideal elements unless a steering model is supplied. For bandwidth $B$ and aperture diameter $A$, the maximum phase change across the band is bounded by $2\pi BA/c$. For position-based arrays, the viewer warns when $BA/c>0.1$. Imported manifolds need an independent bandwidth check because their physical aperture may be unknown. A linear array cannot distinguish mirror directions, and sparse layouts can give multiple equivalent peaks. The nearest-neighbor half-wavelength warning cannot rule out all ambiguities.
 
 ### Steering model format
 
-Use **Steering model** to supply measured or simulated complex receive voltages in the same channel convention as the analysis. Each of $K$ rows represents $360k/K$ degrees for $k=0,\ldots,K-1$. Omit the duplicate 360° endpoint. Each column represents a physical element and contains a real and imaginary pair. The same table applies throughout the declared RF center range with no angular or frequency interpolation. Avoid correcting receiver errors twice if the model already includes them.
+A **Custom manifold** supplies the complete complex receive vector for each look direction, including geometric phase, element patterns and any modeled coupling. Sigmund takes its entries directly, in the physical element order specified by the mapping. No additional ideal steering phase is applied. Use the same IQ convention, coordinate frame, polarization and receiver calibration state as the data. An angle-independent receiver correction applied to the data must also be reflected in the table. For example, a table of antenna voltages alone pairs with receiver-corrected IQ. An end-to-end table that includes those receiver errors pairs with original IQ.
+
+MUSIC is invariant to a common nonzero complex multiplier on each steering vector. Relative gains and phases **between** elements matter. Magnitude-only radiation patterns generally lack the information needed for this scan. Conjugating all voltages reverses the ideal spatial phase and can move the peak to the opposite bearing.
+
+#### NumPy archives
+
+The generic NPZ layout is a Sigmund convention. Both stored and DEFLATE-compressed numeric NumPy arrays are supported in either C or Fortran order.
+
+| Key | Shape | Meaning |
+| --- | --- | --- |
+| `frequencies` | $[F]$ | Positive RF frequencies in Hz |
+| `elevations` | $[E]$ | Degrees above the horizon, from −90° to +90°. Use `[0.0]` for horizontal data |
+| `azimuths` | $[A]$ | Degrees clockwise from the configured north axis |
+| `responses` | $[F,E,A,N]$ | Complex receive voltages in `complex64` or `complex128`, elements E1 through EN |
+
+The **Alaris** layout accepts one converted band per NPZ file. Its axes are `freqs` and `phis` in Hz and degrees. The three $[F,A]$ arrays `ns_voltages_theta`, `ew_voltages_theta` and `omni_voltages_theta` supply NS, EW and OMNI at zero elevation (90° from zenith). The importer retains the supplied complex signs and interprets `phis` as bearings. Verify the installation heading and channel wiring independently.
+
+For **Nearest**, select the frequency index $q=\arg\min_i |f_i-f_0|$ using the signal RF $f_0$ defined above. Ties go to the first entry in file order. A fixed frequency overrides this choice. The displayed offset is $f_q-f_0$. Outside the sampled range the scan remains available with a warning. Frequency mismatch can bias the estimate, especially for a large aperture or a rapidly varying element pattern. The selected elevation is held fixed, initially at the sample closest to 0°. This is an azimuth scan conditional on that elevation. There is no joint estimation of elevation or polarization.
+
+Azimuths are reduced modulo 360° and sorted together with their voltage rows. A repeated final endpoint one turn from the first is discarded. The scan tests exactly these samples with no angular, elevation or frequency interpolation. Provide coverage around a full turn because the peak search treats the last and first samples as neighbors. Lines between samples in a plot are visual guides. Use 3–36,000 distinct azimuths, 2–64 elements and finite values. Every mapped steering vector needs nonzero energy. NPZ imports allow up to 8,388,608 complex voltages, 65,536 frequencies and 1,801 elevations per file. The file size limit is 64 MiB.
+
+The [circular array demo](../README.md#music-direction-finding) uses a radius of $r=0.4c/(915\,\mathrm{MHz})$. For elevation $\epsilon$, bearing $\theta$ and element heading $\alpha_m=72^\circ(m-1)$ its entries are
+
+$$
+a_m(f,\epsilon,\theta)=
+\exp\left(j\frac{2\pi f r}{c}\cos\epsilon\cos(\theta-\alpha_m)\right).
+$$
+
+Setting the elevation to 0° gives the horizontal steering vectors used in the demo.
+
+#### Inspecting a manifold
+
+These plots describe the selected model slice independently of the recorded IQ.
+
+- **Amplitude** shows $20\log_{10}(|a_i(\theta)|/\max_\phi |a_i(\phi)|)$ dB, clipped at −60 dB for display. Per-element normalization hides absolute gain differences.
+- **Phase** shows $\arg(a_i(\theta)a_j^*(\theta))$ in degrees, wrapped to ±180°. Phase is undefined at a null of either element.
+- **Similarity** compares a test bearing $\theta_0$ with every bearing using only the mapped visible channels,
+
+$$
+s(\theta;\theta_0)=
+\frac{|a(\theta_0)^H a(\theta)|}{\lVert a(\theta_0)\rVert\,\lVert a(\theta)\rVert}.
+$$
+
+The value lies in $[0,1]$ for nonzero vectors. Distinct directions with $s=1$ are indistinguishable up to an unknown complex source amplitude. For a single noiseless source at $\theta_0$ the normalized noise-subspace leakage is $1-s^2$. This explains how a second strong peak can arise from the manifold alone. Similarity does not measure the probability of a correct bearing.
+
+#### JSON table
+
+A JSON table uses one grid throughout the inclusive RF range from `min_hz` to `max_hz`. The scan is disabled outside that range. Each of $K$ rows represents $360k/K$ degrees for $k=0,\ldots,K-1$. Omit the duplicate 360° endpoint. Each column represents a physical element and contains a real and imaginary pair.
 
 This four-direction example represents two elements separated by a quarter wavelength along the east axis at 915 MHz. Use a much denser grid for measurements.
 

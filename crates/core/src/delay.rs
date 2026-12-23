@@ -1,6 +1,7 @@
 //! Pairwise delay and constant complex rotation on the shared sample timeline.
 use crate::{
     analysis::Reply,
+    df::Offset,
     dsp::Band,
     recording::{Segment, Session},
 };
@@ -87,7 +88,12 @@ pub enum Quality {
 }
 
 impl Session {
-    pub(crate) fn delay(&self, q: DelayRequest, method: Method) -> Result<Reply> {
+    pub(crate) fn delay(
+        &self,
+        q: DelayRequest,
+        method: Method,
+        offsets: Option<[Offset; 2]>,
+    ) -> Result<Reply> {
         ensure!(q.reference != q.target, "Choose two different channels");
         let n = q.end.saturating_sub(q.start);
         ensure!(
@@ -128,7 +134,7 @@ impl Session {
                 read(b, &[y], j)?.pop().unwrap(),
             )
         };
-        analyze_pair(reference, target, band, method, q.max_lag)
+        analyze_pair(reference, target, band, method, q.max_lag, offsets)
     }
 }
 
@@ -203,6 +209,7 @@ fn analyze_pair(
     band: Band,
     method: Method,
     max_lag: usize,
+    offsets: Option<[Offset; 2]>,
 ) -> Result<Reply> {
     let overlap = method == Method::Overlap;
     let n = x.len();
@@ -254,11 +261,24 @@ fn analyze_pair(
         data.rotate_left(m / 2);
         let used = if overlap { 0..m } else { bins.clone() };
         let power = energy(&data[used.clone()]);
-        powers[i] = power;
         ensure!(
             power.is_finite() && power > 1e-12 * energy(data),
             "No usable energy in this band"
         );
+        // Check band coverage on the original data. Estimate gain and
+        // normalize using corrected power so Δ gain is also a residual.
+        let power = if let Some(pair) = offsets {
+            pair[i].correct(&mut data[used.clone()], used.start, m)?;
+            let corrected = energy(&data[used.clone()]);
+            ensure!(
+                corrected.is_finite() && corrected > 0.,
+                "Invalid corrected power"
+            );
+            corrected
+        } else {
+            power
+        };
+        powers[i] = power;
         let scale = (1. / power.sqrt()) as f32;
         for v in &mut data[used] {
             *v *= scale;
@@ -520,7 +540,7 @@ mod tests {
         } else {
             Method::Global
         };
-        let Reply::Delay(d) = analyze_pair(x, y, band, method, limit)? else {
+        let Reply::Delay(d) = analyze_pair(x, y, band, method, limit, None)? else {
             unreachable!()
         };
         Ok(d)
@@ -597,7 +617,8 @@ mod tests {
             *a += tone;
             *b += tone * C::from_polar(1., 1.);
         }
-        let Reply::Calibration(d, c) = analyze_pair(x, y, FULL, Method::Calibration, 32).unwrap()
+        let Reply::Calibration(d, c) =
+            analyze_pair(x, y, FULL, Method::Calibration, 32, None).unwrap()
         else {
             panic!()
         };
@@ -622,7 +643,8 @@ mod tests {
         for (a, b, sign) in [(&x, &y, 1.), (&y, &x, -1.)] {
             for limit in [3, 32] {
                 let Reply::Calibration(_, c) =
-                    analyze_pair(a.clone(), b.clone(), band, Method::Calibration, limit).unwrap()
+                    analyze_pair(a.clone(), b.clone(), band, Method::Calibration, limit, None)
+                        .unwrap()
                 else {
                     panic!()
                 };
