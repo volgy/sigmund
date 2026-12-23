@@ -26,7 +26,7 @@ Download the package for your platform from [GitHub Releases](https://github.com
 | macOS 15+ Apple Silicon | DMG | `Sigmund.app/Contents/MacOS/{sigmund,sigmund-server}` |
 | Linux x86-64 or ARM64 | tar.gz | `sigmund`, `sigmund-server` |
 
-On macOS, quit any running copy of Sigmund, open the DMG and drag **Sigmund** onto **Applications**. Choose **Replace** if updating. Eject the disk image and launch Sigmund from Applications. The app is ad hoc signed and has no Apple notarization, so macOS may block the first launch.
+On macOS, quit any running copy of Sigmund, open the DMG and drag **Sigmund** onto **Applications**. Choose **Replace** if updating. Eject the disk image and launch Sigmund from Applications. Release DMGs are signed with Developer ID and notarized by Apple. Manual development builds use ad hoc signing, so macOS may block their first launch.
 
 Linux packages are built on Ubuntu 24.04. Windows binaries are unsigned.
 

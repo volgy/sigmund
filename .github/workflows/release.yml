@@ -80,8 +80,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KIND: ${{ inputs.kind }}
+          VERSION: ${{ inputs.version }}
         run: |
-          packages=(*.dmg *.zip *.tar.gz)
+          packages=("sigmund-$VERSION-macos-arm64.dmg" "sigmund-$VERSION-windows-x86_64.zip"
+                    "sigmund-$VERSION-linux-x86_64.tar.gz" "sigmund-$VERSION-linux-arm64.tar.gz")
           sha256sum "${packages[@]}" > SHA256SUMS
           flags=()
           if [[ "$KIND" == prerelease ]]; then flags+=(--prerelease --latest=false); fi

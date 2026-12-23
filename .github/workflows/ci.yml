@@ -134,7 +134,20 @@ jobs:
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: target/pages/sigmund
-      - if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && runner.os == 'macOS'
+      - name: Prepare the tested app for signing
+        if: runner.os == 'macOS' && needs.web.outputs.kind != 'development'
+        run: |
+          test "$(uname -m)" = arm64
+          ./macos/build.sh --features sigmund-server/embed-web
+          tar -czf macos-bundle.tar.gz -C target/release Sigmund.app
+      - if: runner.os == 'macOS' && needs.web.outputs.kind != 'development'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-bundle
+          path: macos-bundle.tar.gz
+          if-no-files-found: error
+          retention-days: 2
+      - if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
         run: |
           test "$(uname -m)" = arm64
           ./macos/dmg.sh
@@ -143,16 +156,65 @@ jobs:
         run: Compress-Archive -Path target/release/sigmund.exe,target/release/sigmund-server.exe -DestinationPath "$env:PACKAGE.zip"
       - if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && runner.os == 'Linux'
         run: tar -czf "$PACKAGE.tar.gz" -C target/release sigmund sigmund-server
-      - if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+      - if: (github.ref_type == 'tag' && runner.os != 'macOS') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.platform }}
           path: ${{ env.PACKAGE }}.*
           if-no-files-found: error
 
-  publish:
+  sign-macos:
     needs: [web, native]
-    if: needs.web.outputs.kind != 'development' || (github.event_name == 'workflow_dispatch' && inputs.publish_image)
+    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.web.outputs.kind != 'development'
+    runs-on: macos-15
+    environment: macos-signing
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: macos
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-bundle
+      - name: Prepare signing inputs
+        run: |
+          mkdir -p target/release
+          tar -xzf macos-bundle.tar.gz -C target/release
+          curl -fsSL --retry 3 https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o target/DeveloperIDG2CA.cer
+      - name: Sign the server and app
+        env: &signing-certificate
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+        run: ./macos/sign.sh app
+      - name: Package the signed app
+        run: ./macos/dmg.sh --from-bundle
+      - name: Sign the disk image
+        env: *signing-certificate
+        run: ./macos/sign.sh dmg
+      - name: Notarize and staple the disk image
+        env:
+          APP_STORE_CONNECT_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: ./macos/notarize.sh
+      - name: Check Gatekeeper before publishing
+        run: |
+          ./macos/verify-dmg.sh --notarized
+          mv target/release/Sigmund.dmg "sigmund-${{ needs.web.outputs.version }}-macos-arm64.dmg"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-macos-arm64
+          path: sigmund-${{ needs.web.outputs.version }}-macos-arm64.dmg
+          if-no-files-found: error
+
+  publish:
+    needs: [web, native, sign-macos]
+    # A manual development image is the only publication that can skip signing.
+    if: >-
+      !cancelled() && needs.web.result == 'success' && needs.native.result == 'success' &&
+      (needs.sign-macos.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_image && needs.web.outputs.kind == 'development'))
     permissions:
       contents: write
       packages: write

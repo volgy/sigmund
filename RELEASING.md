@@ -29,7 +29,25 @@ Click the Sigmund logo or run `sigmund-server --version` to identify a build. A 
 
 ## Build the macOS disk image locally
 
-On an Apple Silicon Mac with the [build prerequisites](README.md#start-on-desktop) and Python 3.11 or newer, run `trunk build --release` followed by `./macos/dmg.sh`. The script builds the app with the embedded viewer, installs the pinned packaging tools in `target/dmg-venv` and verifies `target/release/Sigmund.dmg`. Open the image in Finder to check the layout. CI publishes it as `sigmund-<version>-macos-arm64.dmg`.
+On an Apple Silicon Mac with the [build prerequisites](README.md#start-on-desktop) and Python 3.11 or newer, run `trunk build --release` followed by `./macos/dmg.sh`. The script builds the app with the embedded viewer, installs the pinned packaging tools in `target/dmg-venv` and verifies `target/release/Sigmund.dmg`. Open the image in Finder to check the layout. Local builds and manual workflow runs use ad hoc signing and require no Apple credentials.
+
+## macOS release signing
+
+For a stable or pre-release tag, the native job passes the tested app to `sign-macos` as the `macos-bundle` artifact. A fresh macOS runner signs the server and app with Hardened Runtime and secure timestamps, builds and signs the DMG, then submits the DMG to Apple. CI checks the accepted submission against the DMG checksum, staples the ticket and verifies the image and app with Gatekeeper. Only then does it upload `sigmund-<version>-macos-arm64.dmg` for publication. A failure blocks GitHub Releases, GHCR and Pages.
+
+In **Settings → Environments → macos-signing**, allow only **Tag** matching `v*`. Anyone who can push those tags can run workflow code with these credentials. Restrict tag creation to trusted maintainers and review the tagged commit, including pre-releases from other branches.
+
+| Environment secret | Value |
+|---|---|
+| `BUILD_CERTIFICATE_BASE64` | Base64 of the password-protected Developer ID Application `.p12` containing the private key |
+| `P12_PASSWORD` | Password used to export the `.p12` |
+| `APP_STORE_CONNECT_KEY_BASE64` | Base64 of the App Store Connect team API key `.p8` with Developer access |
+| `APP_STORE_CONNECT_KEY_ID` | Key ID for that team key |
+| `APP_STORE_CONNECT_ISSUER_ID` | Issuer ID from App Store Connect |
+
+Keep the files outside the checkout. To rotate a file secret on macOS, pipe `base64 -i /path/to/file` into `gh secret set SECRET_NAME --repo volgy/sigmund --env macos-signing`. Update the corresponding password or IDs as well. Each signing step removes its temporary keychain before the next step. Only the notarization step receives the API credentials.
+
+For a rejection, inspect the Apple submission ID and issues in the signing job log. After a timeout, Apple may still be processing that submission. A rerun of the failed signing job submits a new image. Rerun within two days while the internal bundle is available, or rerun all jobs for the same tag. Never substitute a development DMG.
 
 ## Review the release notes
 
