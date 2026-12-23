@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 pub use s3::{Location, cancellable};
 use sigmund_core::{
     analysis::{Entry, Page},
-    recording::{Session, is_sigmf},
+    recording::{Session, is_sigmf, valid_component},
     storage::Input,
 };
 use std::{
@@ -22,19 +22,21 @@ pub enum Root {
     Bucket(Arc<s3::Bucket>),
 }
 
-fn component(s: &str) -> bool {
-    !matches!(s, "" | "." | "..") && !s.contains(['/', '\\', ':', '\0'])
-}
-
 fn relative(path: &str) -> Result<()> {
     ensure!(
-        path.is_empty() || path.split('/').all(component),
+        path.is_empty() || path.split('/').all(valid_component),
         "Invalid library path"
     );
     Ok(())
 }
 
 fn checked(root: &Path, path: &str) -> Result<PathBuf> {
+    // Reject drive prefixes and alternate data streams before pushing any
+    // component onto the native Windows library root.
+    ensure!(
+        !cfg!(windows) || !path.contains(':'),
+        "Invalid Windows library path"
+    );
     let mut p = root.to_owned();
     if !path.is_empty() {
         for part in path.split('/') {
@@ -58,7 +60,7 @@ fn checked(root: &Path, path: &str) -> Result<PathBuf> {
 }
 
 fn entry(name: &str, directory: bool) -> Option<Entry> {
-    (component(name) && (directory || is_sigmf(Path::new(name)))).then(|| Entry {
+    (valid_component(name) && (directory || is_sigmf(Path::new(name)))).then(|| Entry {
         name: name.into(),
         directory,
     })
@@ -82,6 +84,7 @@ impl Root {
                     let kind = item.file_type()?;
                     if (kind.is_dir() || kind.is_file())
                         && let Some(name) = item.file_name().to_str()
+                        && (!cfg!(windows) || !name.contains(':'))
                         && let Some(e) = entry(name, kind.is_dir())
                     {
                         entries.push(e);
@@ -102,24 +105,33 @@ impl Root {
         Ok(page)
     }
 
+    // Keep keys relative even when the first component looks like a Windows
+    // drive (e.g. "A:01"). Strip this internal prefix before accessing storage.
+    fn recording_path(key: &str) -> Result<String> {
+        relative(key)?;
+        let path = format!("./{key}");
+        ensure!(is_sigmf(Path::new(&path)), "Choose a SigMF recording");
+        Ok(path)
+    }
+
     pub fn open(&self, path: &str) -> Result<Arc<Session>> {
-        relative(path)?;
-        ensure!(is_sigmf(Path::new(path)), "Choose a SigMF recording");
-        Session::resolve(Path::new(path), |p| self.input(p))
+        let path = Self::recording_path(path)?;
+        Session::resolve(Path::new(&path), |p| self.input(p))
     }
 
     pub fn open_set(&self, paths: &[String], require_utc: bool) -> Result<Arc<Session>> {
-        for path in paths {
-            relative(path)?;
-            ensure!(is_sigmf(Path::new(path)), "Choose a SigMF recording");
-        }
-        Session::resolve_set(paths, require_utc, |p| self.input(p))
+        let paths = paths
+            .iter()
+            .map(|p| Self::recording_path(p))
+            .collect::<Result<Vec<_>>>()?;
+        Session::resolve_set(&paths, require_utc, |p| self.input(p))
     }
 
     fn input(&self, path: &Path) -> Result<Input> {
         let key = path.to_str().context("Invalid recording path")?;
         #[cfg(windows)]
         let key = &key.replace('\\', "/");
+        let key = key.strip_prefix("./").context("Invalid recording path")?;
         relative(key)?;
         match self {
             Self::Disk(root) => {
@@ -135,6 +147,57 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_keys_require_normal_components() {
+        for path in [
+            "/a:b", "a:b//x", "a:b/./x", "a:b/../x", "a:b/..", "x\\y:z", "x\0y",
+        ] {
+            assert!(relative(path).is_err(), "{path:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timestamped_disk_library() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("run:01");
+        fs::create_dir(&folder)?;
+        fs::write(
+            folder.join("12:34:56.sigmf-meta"),
+            r#"{"global":{"core:version":"1.2.6","core:datatype":"ci8","core:sample_rate":1000000},"captures":[{"core:sample_start":0}],"annotations":[]}"#,
+        )?;
+        fs::write(folder.join("12:34:56.sigmf-data"), [0; 32])?;
+        let root = Root::disk(dir.path())?;
+        assert_eq!(root.list("", None)?.entries[0].name, "run:01");
+        let page = root.list("run:01", None)?;
+        assert_eq!(page.entries.len(), 2);
+        assert_eq!(root.open("run:01/12:34:56.sigmf-data")?.len, 16);
+        assert_eq!(
+            root.open_set(&["run:01/12:34:56.sigmf-meta".into()], false)?
+                .len,
+            16
+        );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_disk_rejects_drive_prefixes_and_streams() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for key in [
+            "C:/run.sigmf-data",
+            "dir/C:run.sigmf-meta",
+            "run:stream.sigmf-data",
+        ] {
+            assert_eq!(
+                checked(dir.path(), key).unwrap_err().to_string(),
+                "Invalid Windows library path"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn paginated_subdirectory() -> Result<()> {
         let dir = tempfile::tempdir()?;

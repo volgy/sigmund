@@ -29,6 +29,12 @@ pub struct Input {
 impl Input {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn disk(path: &Path) -> Result<Self> {
+        // Keep the drive prefix, but never open an alternate data stream.
+        #[cfg(windows)]
+        ensure!(
+            !path.components().any(|part| matches!(part, std::path::Component::Normal(s) if s.as_encoded_bytes().contains(&b':'))),
+            "Invalid Windows filename"
+        );
         let file =
             std::fs::File::open(path).with_context(|| format!("Cannot open {}", path.display()))?;
         let info = file.metadata()?;

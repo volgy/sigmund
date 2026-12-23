@@ -44,19 +44,20 @@ try {
   const initial = posts;
   await page.evaluate(() => { replies.length = 0; });
   const files = page.locator('#files');
-  await files.setInputFiles({ name: 'local.sigmf-data', mimeType: 'application/octet-stream',
+  await files.setInputFiles({ name: 'local-12:30:00.sigmf-data', mimeType: 'application/octet-stream',
     buffer: Buffer.alloc(65536, Buffer.from([64,0,0,64,192,0,0,192])) });
-  await page.waitForFunction(() => replies.some(r => r.text.includes('local.sigmf-meta')));
+  await page.waitForFunction(() => replies.some(r => r.text.includes('local-12:30:00.sigmf-meta')));
   // Use the same file input as “Add files…” to supplement the first selection.
-  await page.locator('#companions').setInputFiles({ name: 'local.sigmf-meta', mimeType: 'application/json',
+  await page.locator('#companions').setInputFiles({ name: 'local-12:30:00.sigmf-meta', mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify({
-      global: {'core:version':'1.2.6', 'core:datatype':'ci8', 'core:sample_rate':1e6},
+      global: {'core:version':'1.2.6', 'core:datatype':'ci8', 'core:sample_rate':1e6,
+        'core:dataset':'local-12:30:00.sigmf-data'},
       captures: [{'core:sample_start':0}], annotations: []
     })) });
   await page.waitForFunction(() => {
     // A missing-file reply can also contain the dataset name. Require the same
     // worker to produce a spectrum before accepting the open.
-    const opened = replies.find(r => r.text.includes('local.sigmf-data'));
+    const opened = replies.find(r => r.text.includes('local-12:30:00.sigmf-data'));
     return opened && replies.some(r => r.worker === opened.worker && r.size > 32768);
   });
   assert.equal(posts, initial, 'browser local analysis must not send files or analysis requests');

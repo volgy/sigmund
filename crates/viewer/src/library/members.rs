@@ -95,10 +95,16 @@ impl Browser {
             if path.ends_with(".sigmf-collection") {
                 for (i, channel) in info.channels.iter().enumerate().skip(first).take(size) {
                     let stem = channel.recording_stem();
-                    let file = std::path::Path::new(path).with_file_name(stem);
-                    loaded
-                        .entry(file.to_string_lossy().into_owned())
-                        .or_insert(i);
+                    let file = if library.is_empty() {
+                        std::path::Path::new(path)
+                            .with_file_name(stem)
+                            .to_string_lossy()
+                            .into_owned()
+                    } else {
+                        // Library keys use '/' on every host, even for drive-like stems.
+                        join(path.rsplit_once('/').map_or("", |(dir, _)| dir), stem)
+                    };
+                    loaded.entry(file).or_insert(i);
                 }
             } else {
                 loaded.insert(recording(path).to_owned(), first);

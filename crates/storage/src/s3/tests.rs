@@ -13,7 +13,7 @@ use sigmund_core::{
 };
 use std::{sync::atomic::AtomicBool, time::Instant};
 
-const META: &str = r#"{"global":{"core:version":"1.2.6","core:datatype":"ci16_le","core:num_channels":8,"core:sample_rate":1000000},"captures":[{"core:sample_start":0}],"annotations":[]}"#;
+const META: &str = r#"{"global":{"core:version":"1.2.6","core:datatype":"ci16_le","core:dataset":"A:01.sigmf-data","core:num_channels":8,"core:sample_rate":1000000},"captures":[{"core:sample_start":0}],"annotations":[]}"#;
 const SIZE: u64 = 100_000_000_000;
 
 #[derive(Default)]
@@ -27,9 +27,14 @@ async fn serve(State(c): State<Arc<Counts>>, method: Method, uri: Uri, h: Header
     tokio::time::sleep(Duration::from_millis(30)).await;
     let response = Response::builder().header("etag", "\"original\"");
     if uri.query().is_some_and(|s| s.contains("list-type=2")) {
-        return response.body("<ListBucketResult><Contents><Key>captures/test.sigmf-meta</Key></Contents><CommonPrefixes><Prefix>captures/sub/</Prefix></CommonPrefixes><NextContinuationToken>more</NextContinuationToken></ListBucketResult>".into()).unwrap();
+        return response.body("<ListBucketResult><Contents><Key>captures/12:30/A:01.sigmf-meta</Key></Contents><CommonPrefixes><Prefix>captures/12:30/sub:dir/</Prefix></CommonPrefixes><NextContinuationToken>more</NextContinuationToken></ListBucketResult>".into()).unwrap();
     }
-    let meta = uri.path().ends_with("test.sigmf-meta");
+    let path = uri.path().replace("%3A", ":");
+    let meta = path == "/test/captures/12:30/A:01.sigmf-meta";
+    assert!(
+        meta || path == "/test/captures/12:30/A:01.sigmf-data",
+        "{path}"
+    );
     let size = if meta { META.len() as u64 } else { SIZE };
     if method == Method::HEAD {
         return response
@@ -84,7 +89,7 @@ fn ranged_analysis() -> Result<()> {
     );
     let root = super::Location {
         name: "Lab".into(),
-        uri: "s3://test/captures/".into(),
+        uri: "s3://test/captures/12:30/".into(),
         ..Default::default()
     }
     .root()?;
@@ -94,16 +99,17 @@ fn ranged_analysis() -> Result<()> {
     b.client.set(client).unwrap();
     assert!(root.list("../private", None).is_err());
     let page = root.list("", None)?;
-    assert_eq!(page.entries[0].name, "sub");
-    assert_eq!(page.entries[1].name, "test.sigmf-meta");
+    assert_eq!(page.entries[0].name, "sub:dir");
+    assert_eq!(page.entries[1].name, "A:01.sigmf-meta");
     assert_eq!(page.next.as_deref(), Some("more"));
     let now = Instant::now();
     // Match the server's blocking thread and cancellation scope.
     let session = RUNTIME.block_on(RUNTIME.spawn_blocking(move || {
-        cancellable(CancellationToken::new(), || root.open("test.sigmf-data"))
+        cancellable(CancellationToken::new(), || root.open("A:01.sigmf-data"))
     }))??;
     assert_eq!(session.len, SIZE / 32);
     assert!(session.describe().s3);
+    assert_eq!(session.describe().channels[0].recording_stem(), "A:01");
     assert_eq!(counts.reads.load(Ordering::Relaxed), 0);
     let cfg = Settings::default();
     let image = |channel, start, step| {
@@ -144,7 +150,7 @@ fn ranged_analysis() -> Result<()> {
     );
     let dir = tempfile::tempdir()?;
     let meta = dir.path().join("test.sigmf-meta");
-    std::fs::write(&meta, META)?;
+    std::fs::write(&meta, META.replace("A:01.sigmf-data", "test.sigmf-data"))?;
     std::fs::write(
         meta.with_extension("sigmf-data"),
         (0..524288).map(|x| x as u8).collect::<Vec<_>>(),

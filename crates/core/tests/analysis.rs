@@ -624,6 +624,40 @@ fn browser_companions_and_sigmf_only() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn timestamped_collection_resolves_explicit_dataset_and_missing_companions() -> anyhow::Result<()> {
+    use sigmund_core::{recording::missing_files, storage::Input};
+    let dir = tempfile::tempdir()?;
+    let file = |name: &str| dir.path().join(name);
+    let get = |p: &std::path::Path| Input::disk(&dir.path().join(p)).ok();
+    let data = file("rx:12:34:56.iq");
+    fs::write(&data, [0; 16])?;
+    fixture(&data, "ci16_le")?;
+    let meta = file("rx:12:34:56.sigmf-meta");
+    let hash = format!("{:x}", Sha512::digest(fs::read(&meta)?));
+    let collection = file("set:12:34:56.sigmf-collection");
+    fs::write(
+        &collection,
+        json!({"collection":{
+            "core:version":"1.2.6", "core:streams":[{"name":"rx:12:34:56","hash":hash}]
+        }})
+        .to_string(),
+    )?;
+    let session = Session::open(&collection)?;
+    assert_eq!(session.len, 4);
+    assert_eq!(
+        session.describe().channels[0].recording_stem(),
+        "rx:12:34:56"
+    );
+    let name = std::path::Path::new("set:12:34:56.sigmf-collection");
+    fs::remove_file(data)?;
+    assert_eq!(missing_files(name, get), ["rx:12:34:56.iq"]);
+    fs::remove_file(meta)?;
+    assert_eq!(missing_files(name, get), ["rx:12:34:56.sigmf-meta"]);
+    Ok(())
+}
+
 fn array(
     members: &[(usize, u64, f64, serde_json::Value)],
 ) -> anyhow::Result<std::sync::Arc<Session>> {

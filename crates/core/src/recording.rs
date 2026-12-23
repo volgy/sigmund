@@ -219,13 +219,28 @@ fn extensions(list: Option<&[ExtensionDeclaration]>) -> Result<()> {
     }
     Ok(())
 }
-fn sibling(parent: &Path, name: &str) -> Result<PathBuf> {
+
+/// One literal filename in a SigMF reference or slash-separated library key.
+/// Windows disk paths have an additional restriction on colons.
+pub fn valid_component(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', '\0'])
+}
+
+fn sibling(parent: &Path, name: &str, remote: bool) -> Result<PathBuf> {
     ensure!(
-        !name.contains(['/', '\\', ':']) && Path::new(name).file_name().is_some_and(|n| n == name),
+        valid_component(name) && (!cfg!(windows) || remote || !name.contains(':')),
         "Invalid recording basename {name}"
     );
+    // A Windows Path::join would interpret an S3 name like "A:01" as a
+    // drive prefix and discard its parent. Append the validated name literally.
+    if remote {
+        let mut path = parent.join("").into_os_string();
+        path.push(name);
+        return Ok(path.into());
+    }
     Ok(parent.join(name))
 }
+
 pub fn is_sigmf(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|x| x.to_str()),
@@ -243,7 +258,7 @@ pub fn missing_files(path: &Path, get: impl Fn(&Path) -> Option<Input>) -> Vec<S
                 .and_then(|b| Collection::from_slice(&b).ok())
             {
                 for r in collection.collection.streams.into_iter().take(64) {
-                    if let Ok(p) = sibling(Path::new(""), r.get_name()) {
+                    if let Ok(p) = sibling(Path::new(""), r.get_name(), false) {
                         metadata.push(p.with_added_extension("sigmf-meta"));
                     }
                 }
@@ -267,7 +282,7 @@ pub fn missing_files(path: &Path, get: impl Fn(&Path) -> Option<Input>) -> Vec<S
                 .dataset
                 .clone()
                 .unwrap_or_else(|| p.with_extension("sigmf-data").display().to_string());
-            if sibling(Path::new(""), &data).is_ok() && get(Path::new(&data)).is_none() {
+            if sibling(Path::new(""), &data, false).is_ok() && get(Path::new(&data)).is_none() {
                 missing.push(data);
             }
         }
@@ -324,7 +339,8 @@ impl Session {
                         collection.is_none(),
                         "Open only one SigMF collection at a time"
                     );
-                    let bytes = open(p)?.metadata_bytes()?;
+                    let input = open(p)?;
+                    let bytes = input.metadata_bytes()?;
                     let col = Collection::from_slice(&bytes)?.collection;
                     extensions(col.extensions.as_deref())?;
                     digest.update(&bytes);
@@ -333,7 +349,7 @@ impl Session {
                     for r in col.streams {
                         files.push((
                             group,
-                            sibling(p.parent().unwrap(), r.get_name())?
+                            sibling(p.parent().unwrap(), r.get_name(), input.remote())?
                                 .with_added_extension("sigmf-meta"),
                             Some(r.get_hash().to_owned()),
                         ))
@@ -359,7 +375,8 @@ impl Session {
                     path.display()
                 );
             }
-            let bytes = open(&path)?.metadata_bytes()?;
+            let input = open(&path)?;
+            let bytes = input.metadata_bytes()?;
             if let Some(hash) = hash {
                 ensure!(
                     format!("{:x}", Sha512::digest(&bytes)).eq_ignore_ascii_case(&hash),
@@ -380,7 +397,7 @@ impl Session {
                 "Embedded headers or trailing bytes are unsupported"
             );
             let data = match &g.dataset {
-                Some(n) => sibling(path.parent().unwrap(), n)?,
+                Some(n) => sibling(path.parent().unwrap(), n, input.remote())?,
                 None => path.with_extension("sigmf-data"),
             };
             if p.extension().is_some_and(|ext| ext == "sigmf-data") {

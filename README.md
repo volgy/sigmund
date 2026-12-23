@@ -158,6 +158,8 @@ Pick a folder, S3 location or server library. Each SigMF pair occupies one row. 
 
 Use **Locations** to switch sources. For a fresh browser-local folder selection, choose **Browse folder…** again.
 
+Sigmund accepts timestamps such as `12:34:56` in recording names on macOS and Linux, in browser selections and in S3 keys. For files you plan to store on a Windows disk, use a name such as `12-34-56` instead.
+
 ### Generated demos
 
 Choose a demo on the start screen or at the bottom of **Open…**. Each generates 100 ms of complex samples locally at 10 MS/s, centered on 915 MHz. All channels are visible. Hover over a label for details or press **M** to inspect the geometry and annotations.
