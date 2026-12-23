@@ -3857,6 +3857,7 @@ dependencies = [
  "anyhow",
  "directories",
  "eframe",
+ "image",
  "js-sys",
  "lru 0.16.4",
  "postcard",

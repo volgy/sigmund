@@ -158,13 +158,24 @@ impl Viewer {
 }
 
 struct About {
+    github: TextureHandle,
     pending: Option<Backend>,
     server: Option<String>,
 }
 
 impl About {
     fn new(ctx: &Context, scope: Option<&Scope>) -> Self {
+        // GitHub's white Invertocat from https://brand.github.com/foundations/logo
+        let mark = image::load_from_memory(include_bytes!("../../../design/github-mark-white.png"))
+            .expect("embedded GitHub logo")
+            .thumbnail(98, 96)
+            .into_rgba8();
+        let pixels = ColorImage::from_rgba_unmultiplied(
+            [mark.width() as usize, mark.height() as usize],
+            &mark,
+        );
         let mut about = Self {
+            github: ctx.load_texture("github-mark", pixels, TextureOptions::LINEAR),
             pending: None,
             server: None,
         };
@@ -184,6 +195,21 @@ impl About {
             }
         }
         about
+    }
+
+    fn github_link(&self, ui: &mut Ui) -> eframe::egui::Response {
+        const REPOSITORY: &str = "https://github.com/volgy/sigmund";
+        let logo = Image::new(&self.github).fit_to_original_size(0.5);
+        let link = ui
+            .add(Button::new(logo).frame_when_inactive(false))
+            .on_hover_text(REPOSITORY);
+        link.widget_info(|| {
+            WidgetInfo::labeled(WidgetType::Link, ui.is_enabled(), "Sigmund on GitHub")
+        });
+        if link.clicked() {
+            ui.ctx().open_url(OpenUrl::new_tab(REPOSITORY));
+        }
+        link
     }
 }
 
@@ -208,7 +234,15 @@ impl Viewer {
                 if let Some(info) = &about.server {
                     text.push_str(&format!("\n\nServer {info}"));
                 }
-                ui.monospace(&text);
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    ui.spacing_mut().button_padding = Vec2::splat(6.);
+                    ui.spacing_mut().item_spacing.x = 12.;
+                    about.github_link(ui);
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        ui.monospace(&text);
+                    });
+                });
                 if about.pending.is_some() {
                     ui.spinner();
                 } else if ui.button("Copy build information").clicked() {
@@ -1023,6 +1057,39 @@ fn demo_recording() -> Recording {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn about_logo_opens_the_repository_in_a_new_tab() {
+        let ctx = Context::default();
+        let about = About::new(&ctx, None);
+        let mut rect = Rect::NOTHING;
+        ctx.run_ui(RawInput::default(), |ui| {
+            rect = about.github_link(ui).rect;
+        })
+        .drop_without_applying_deltas();
+        let pos = rect.center();
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let output = ctx.run_ui(
+            RawInput {
+                events: vec![Event::PointerMoved(pos), click(true), click(false)],
+                ..Default::default()
+            },
+            |ui| {
+                about.github_link(ui);
+            },
+        );
+        let opened = output.platform_output.commands.iter().any(|command| {
+            matches!(command, OutputCommand::OpenUrl(link)
+                if link.new_tab && link.url == "https://github.com/volgy/sigmund")
+        });
+        output.drop_without_applying_deltas();
+        assert!(opened);
+    }
 
     #[test]
     fn absolute_frequency_requires_a_known_center_on_every_capture() {
