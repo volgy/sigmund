@@ -75,13 +75,14 @@ jobs:
         with:
           pattern: package-*
           merge-multiple: true
-      - name: Publish archives and checksums
+      - name: Publish packages and checksums
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KIND: ${{ inputs.kind }}
         run: |
-          sha256sum *.zip *.tar.gz > SHA256SUMS
+          packages=(*.dmg *.zip *.tar.gz)
+          sha256sum "${packages[@]}" > SHA256SUMS
           flags=()
           if [[ "$KIND" == prerelease ]]; then flags+=(--prerelease --latest=false); fi
           tag=$GITHUB_REF_NAME
@@ -90,6 +91,6 @@ jobs:
             gh release create "$tag" --verify-tag --draft --notes-file "$notes" --title "Sigmund $tag" "${flags[@]}"
           fi
           if [[ $(gh release view "$tag" --json isDraft --jq .isDraft) == true ]]; then
-            gh release upload "$tag" --clobber *.zip *.tar.gz SHA256SUMS
+            gh release upload "$tag" --clobber "${packages[@]}" SHA256SUMS
             gh release edit "$tag" --draft=false --notes-file "$notes" "${flags[@]}"
           fi

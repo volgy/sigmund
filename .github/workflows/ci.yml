@@ -137,8 +137,8 @@ jobs:
       - if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
-          ./macos/build.sh --features sigmund-server/embed-web
-          ditto -c -k --keepParent target/release/Sigmund.app "$PACKAGE.zip"
+          ./macos/dmg.sh
+          mv target/release/Sigmund.dmg "$PACKAGE.dmg"
       - if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && runner.os == 'Windows'
         run: Compress-Archive -Path target/release/sigmund.exe,target/release/sigmund-server.exe -DestinationPath "$env:PACKAGE.zip"
       - if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && runner.os == 'Linux'

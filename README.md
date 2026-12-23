@@ -18,17 +18,19 @@ Sigmund is a Rust viewer for recorded complex I/Q. The native desktop and WebAss
 
 ## Install a release
 
-Download the archive for your platform from [GitHub Releases](https://github.com/volgy/sigmund/releases). Each includes the desktop viewer and a standalone server with the web viewer built in.
+Download the package for your platform from [GitHub Releases](https://github.com/volgy/sigmund/releases). Each includes the desktop viewer and a standalone server with the web viewer built in.
 
-| Platform | Archive | Executables |
+| Platform | Package | Executables |
 |---|---|---|
 | Windows x86-64 | ZIP | `sigmund.exe`, `sigmund-server.exe` |
-| macOS 15+ Apple Silicon | ZIP | `Sigmund.app/Contents/MacOS/{sigmund,sigmund-server}` |
+| macOS 15+ Apple Silicon | DMG | `Sigmund.app/Contents/MacOS/{sigmund,sigmund-server}` |
 | Linux x86-64 or ARM64 | tar.gz | `sigmund`, `sigmund-server` |
 
-Linux packages are built on Ubuntu 24.04. The macOS bundle is ad hoc signed and has no Apple notarization. Windows binaries are unsigned.
+On macOS, quit any running copy of Sigmund, open the DMG and drag **Sigmund** onto **Applications**. Choose **Replace** if updating. Eject the disk image and launch Sigmund from Applications. The app is ad hoc signed and has no Apple notarization, so macOS may block the first launch.
 
-Desktop releases check GitHub for a newer stable version in the background at launch and every 24 hours. Relaunching within 24 hours reuses the last result. A gold dot beside the **sigmund** logo indicates an update. Click the logo to read the release notes or choose **Download update**. Your browser downloads the archive for your platform. Install it manually when ready.
+Linux packages are built on Ubuntu 24.04. Windows binaries are unsigned.
+
+Desktop releases check GitHub for a newer stable version in the background at launch and every 24 hours. Relaunching within 24 hours reuses the last result. A gold dot beside the **sigmund** logo indicates an update. Click the logo to read the release notes or choose **Download update**. Your browser downloads the package for your platform. If you see **View release and downloads** instead, choose the package on GitHub. Install it manually when ready.
 
 In **About Sigmund**, you can turn off automatic checks or use **Check for updates** at any time. Development builds only check on request. The web viewer and server do not check for updates.
 

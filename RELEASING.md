@@ -27,6 +27,10 @@ Download the packages under **Artifacts** on the run page. Manual runs leave the
 
 Click the Sigmund logo or run `sigmund-server --version` to identify a build. A local checkout shows the version with a development suffix and commit ID. Tracked edits add `.dirty`. Archives without Git metadata fall back to the Cargo version.
 
+## Build the macOS disk image locally
+
+On an Apple Silicon Mac with the [build prerequisites](README.md#start-on-desktop) and Python 3.11 or newer, run `trunk build --release` followed by `./macos/dmg.sh`. The script builds the app with the embedded viewer, installs the pinned packaging tools in `target/dmg-venv` and verifies `target/release/Sigmund.dmg`. Open the image in Finder to check the layout. CI publishes it as `sigmund-<version>-macos-arm64.dmg`.
+
 ## Review the release notes
 
 Before tagging a stable release or pre-release, review the changes since the previous release and commit `release-notes/v<VERSION>.md` on the release branch. Include the full suffix for pre-releases. See [v0.5.0](release-notes/v0.5.0.md) for an example.
@@ -61,4 +65,4 @@ Both Linux runners test a local container. The publication job combines the test
 
 After GHCR accepts the image, GitHub Actions uploads the four packages and SHA256SUMS to a draft and publishes it automatically. A failure between these operations can leave an image live before the GitHub release. Re-run failed jobs on the same run to finish an incomplete draft. Published release assets are left intact. Avoid rerunning older stable image jobs because they update the moving tags.
 
-On first publication, check GHCR visibility and package write access. Verify both platforms with `docker buildx imagetools inspect ghcr.io/volgy/sigmund:0.3.0`. To verify downloads, place the four archives and SHA256SUMS in one directory and run `sha256sum -c SHA256SUMS` or `shasum -a 256 -c SHA256SUMS` on macOS.
+On first publication, check GHCR visibility and package write access. Verify both platforms with `docker buildx imagetools inspect ghcr.io/volgy/sigmund:0.3.0`. To verify downloads, place the four packages and SHA256SUMS in one directory and run `sha256sum -c SHA256SUMS` or `shasum -a 256 -c SHA256SUMS` on macOS.

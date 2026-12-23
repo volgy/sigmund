@@ -18,7 +18,7 @@ const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn archive(os: &str, arch: &str) -> Option<&'static str> {
     match (os, arch) {
-        ("macos", "aarch64") => Some("macos-arm64.zip"),
+        ("macos", "aarch64") => Some("macos-arm64.dmg"),
         ("windows", "x86_64") => Some("windows-x86_64.zip"),
         ("linux", "x86_64") => Some("linux-x86_64.tar.gz"),
         ("linux", "aarch64") => Some("linux-arm64.tar.gz"),
@@ -230,7 +230,7 @@ mod tests {
         let mut json = json!({
             "tag_name": "v0.10.0", "draft": false, "prerelease": false,
             "assets": [
-                {"browser_download_url": "https://github.com/volgy/sigmund/releases/download/v0.10.0/sigmund-0.10.0-macos-arm64.zip"},
+                {"browser_download_url": "https://github.com/volgy/sigmund/releases/download/v0.10.0/sigmund-0.10.0-macos-arm64.dmg"},
                 {"browser_download_url": "https://github.com/volgy/sigmund/releases/download/v0.10.0/sigmund-0.10.0-linux-arm64.tar.gz"},
                 {"browser_download_url": "https://github.com/volgy/sigmund/releases/download/v0.10.0/sigmund-0.10.0-linux-x86_64.tar.gz"},
                 {"browser_download_url": "https://github.com/volgy/sigmund/releases/download/v0.10.0/sigmund-0.10.0-windows-x86_64.zip"}
@@ -238,6 +238,7 @@ mod tests {
         });
         let release = parse(json.clone()).unwrap();
         assert_eq!(release.package(), download_url(&Version::new(0, 10, 0)));
+        assert_eq!(archive("macos", "aarch64"), Some("macos-arm64.dmg"));
         assert_eq!(archive("macos", "x86_64"), None);
         json["assets"] = json!([{"browser_download_url": "https://example.org/package.zip"}]);
         assert!(parse(json.clone()).unwrap().package().is_none());
