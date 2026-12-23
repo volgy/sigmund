@@ -1,2 +1,20 @@
 /target
 /dist
+
+# macOS Finder metadata, resource forks and archive extras
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon[[:cntrl:]]
+._*
+__MACOSX/
+
+# macOS volume metadata
+.DocumentRevisions-V100/
+.fseventsd/
+.Spotlight-V100/
+.TemporaryItems/
+.Trashes/
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+.apdisk
