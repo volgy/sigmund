@@ -6,9 +6,16 @@ cd "$(dirname "$0")/.."
 umask 077
 tmp=$(mktemp -d "${RUNNER_TEMP:?}/sigmund-sign.XXXXXX")
 keychain="$tmp/signing.keychain-db"
+original=()
+while read -r path; do
+    original+=("${path//\"/}")
+done < <(security list-keychains -d user)
 cleanup() {
     rm -f "$tmp/signing.p12"
-    if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
+    if [[ -f "$keychain" ]]; then
+        security list-keychains -d user -s "${original[@]}"
+        security delete-keychain "$keychain"
+    fi
     rmdir "$tmp"
 }
 trap cleanup EXIT
@@ -16,8 +23,12 @@ trap cleanup EXIT
 printf '%s' "$BUILD_CERTIFICATE_BASE64" | base64 -D > "$tmp/signing.p12"
 unset BUILD_CERTIFICATE_BASE64
 password=$(openssl rand -hex 32)
+echo "Creating temporary signing keychain"
 security create-keychain -p "$password" "$keychain"
 security unlock-keychain -p "$password" "$keychain"
+# codesign also searches for the private key via the user search list.
+security list-keychains -d user -s "$keychain" "${original[@]}"
+echo "Importing Developer ID certificate and private key"
 security import "$tmp/signing.p12" -k "$keychain" -f pkcs12 -P "$P12_PASSWORD" -x -T /usr/bin/codesign
 unset P12_PASSWORD
 rm "$tmp/signing.p12"
@@ -27,6 +38,7 @@ if ! security find-certificate -a -Z "$keychain" | grep -Fi "$g2" >/dev/null; th
     echo "$g2  target/DeveloperIDG2CA.cer" | shasum -a 256 -c -
     security add-certificates -k "$keychain" target/DeveloperIDG2CA.cer
 fi
+echo "Configuring codesign access"
 security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
 identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: / {print $2}')
 if [[ ! "$identity" =~ ^[[:xdigit:]]{40}$ ]]; then
@@ -34,6 +46,7 @@ if [[ ! "$identity" =~ ^[[:xdigit:]]{40}$ ]]; then
     exit 1
 fi
 
+echo "Signing $1 with Developer ID"
 sign=(codesign --force --keychain "$keychain" --sign "$identity" --timestamp)
 case "$1" in
     app)
