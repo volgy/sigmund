@@ -256,7 +256,7 @@ Open **Delay & phase → DF / Array** to compare 2–8 visible receivers. **Cali
 
 - **Phasors** shows each channel's zero-lag phase relative to the reference. Positive angles run counterclockwise. Length shows correlation magnitude. Choose a target to highlight its phasor and read the phase in degrees and radians.
 - **Phase vs. frequency** plots the selected pair's wrapped phase across the band. The gold line shows the phase of the band-wide complex sum. To check calibration, select a second common noise interval and look for points near zero with no slope.
-- **Correlation matrix** shows every pair's zero-lag correlation magnitude. Hover for row-minus-column phase. A weak correlation can result from cancellation across frequencies or multiple sources.
+- **Correlation matrix** opens in **Complex** mode. Hue shows the row's phase relative to the column and brightness shows the correlation magnitude. Choose **Phase** or **Magnitude** to isolate either quantity. Hover for higher precision and the real and imaginary components. A single narrowband emitter can give magnitudes near one across the entire matrix even with large phase differences.
 - **MUSIC** scans for horizontal bearings using the selected array model. Its angles run clockwise from the configured north axis.
 
 ### MUSIC direction finding

@@ -1,6 +1,7 @@
 //! Geometry and saved receiver corrections live for one recording. A panel
 //! owns the matrices for one selection and reuses them as the user explores.
 mod geometry;
+mod matrix;
 mod plots;
 use super::*;
 use geometry::Geometry;
@@ -45,6 +46,7 @@ impl View {
 
 pub(crate) struct Setup {
     view: View,
+    matrix: matrix::Display,
     geometry: Geometry,
     calibration: Option<Profile>,
     enabled: bool,
@@ -68,6 +70,7 @@ impl Setup {
                 View::Correlation
             },
             geometry,
+            matrix: matrix::Display::Complex,
             calibration: None,
             enabled: true,
             sources: 1,
@@ -417,7 +420,7 @@ impl Panel {
             plots::modes(ui, m, sources, focus, gap);
             plots::channels(ui, m, &labels, reference, *focus);
         };
-        let plot = |ui: &mut Ui| match (config.view, layout) {
+        let mut plot = |ui: &mut Ui| match (config.view, layout) {
             (View::Music, Some(view)) => {
                 plots::scan(ui, &view.scan, sources);
                 if let Some(points) = &view.points {
@@ -434,7 +437,7 @@ impl Panel {
                     ui.colored_label(MUTED, "A residual delay produces a phase slope. A single tone cannot verify synchronization.");
                 });
             }
-            (View::Correlation | View::Music, _) => plots::correlation(ui, m, &labels),
+            (View::Correlation | View::Music, _) => config.matrix.show(ui, m, &labels),
         };
         if ui.available_width() > 745. {
             ui.columns(2, |cols| {
@@ -506,7 +509,7 @@ pub(super) fn test_saved_profile(
     for (view, heading) in [
         (View::Phasors, "PHASORS    /    ZERO LAG"),
         (View::Phase, "ZERO-LAG PHASE   /   BASEBAND FREQUENCY"),
-        (View::Correlation, "PAIRWISE CORRELATION    /    |r(0)|"),
+        (View::Correlation, "ZERO-LAG CORRELATION"),
     ] {
         scope.direction.view = view;
         for enabled in [false, true] {

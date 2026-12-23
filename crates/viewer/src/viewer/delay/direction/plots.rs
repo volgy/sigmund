@@ -38,7 +38,7 @@ pub(super) fn modes(ui: &mut Ui, m: &Modes, sources: usize, focus: &mut usize, g
     });
 }
 
-fn phase(z: df::Voltage) -> String {
+pub(super) fn phase(z: df::Voltage) -> String {
     if z.norm() < 1e-6 {
         return "—".into();
     }
@@ -95,67 +95,6 @@ pub(super) fn channels(ui: &mut Ui, m: &Modes, labels: &[String], reference: usi
         });
         ui.colored_label(MUTED, format!("Eigenvector phase relative to {} · largest component", labels[anchor]))
             .on_hover_text("An eigenvector has arbitrary overall phase. For repeated eigenvalues the individual vectors can also rotate within their subspace.");
-    });
-}
-
-pub(super) fn correlation(ui: &mut Ui, m: &Modes, labels: &[String]) {
-    controls::inset().inner_margin(9).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        heading(
-            ui,
-            "PAIRWISE CORRELATION    /    |r(0)|",
-            "Each row is a target, each column a reference. Hover for phase and magnitude.",
-        );
-        let n = labels.len();
-        let size = (ui.available_width() - 55.).min(352.);
-        let cell = size / n as f32;
-        let (r, res) = ui.allocate_exact_size(vec2(size + 55., size + 30.), Sense::hover());
-        let origin = r.min + vec2(51., 26.);
-        let p = ui.painter();
-        let font = FontId::monospace(11.);
-        for (i, label) in labels.iter().enumerate() {
-            let center = (i as f32 + 0.5) * cell;
-            p.text(
-                origin + vec2(center, -12.),
-                Align2::CENTER_CENTER,
-                label,
-                font.clone(),
-                MUTED,
-            );
-            p.text(
-                origin + vec2(-5., center),
-                Align2::RIGHT_CENTER,
-                label,
-                font.clone(),
-                MUTED,
-            );
-            for (j, refname) in labels.iter().enumerate() {
-                let z = m.correlation(i, j);
-                let rect = Rect::from_min_size(
-                    origin + vec2(j as f32, i as f32) * cell,
-                    Vec2::splat(cell),
-                )
-                .shrink(1.);
-                p.rect_filled(rect, 4., ICE.gamma_multiply(0.1 + 0.8 * z.norm() as f32));
-                if cell > 34. {
-                    p.text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        format!("{:.2}", z.norm()),
-                        font.clone(),
-                        if z.norm() > 0.6 { DARK } else { PAPER },
-                    );
-                }
-                if res.hover_pos().is_some_and(|pos| rect.contains(pos)) {
-                    res.clone().on_hover_text_at_pointer(format!(
-                        "{label} / {refname}    {:.5}   {}",
-                        z.norm(),
-                        phase(z)
-                    ));
-                }
-            }
-        }
-        ui.colored_label(MUTED, "Each row compares one channel against all columns.");
     });
 }
 

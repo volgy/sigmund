@@ -223,7 +223,11 @@ $$
 S=\sum_{k\in\mathcal B}\mathbf z_k\mathbf z_k^H,\qquad R=S/\operatorname{tr}(S).
 $$
 
-$R$ is Hermitian positive semidefinite. The channel table uses $r_{ij}=R_{ij}/\sqrt{R_{ii}R_{jj}}$ and $10\log_{10}(R_{ii}/R_{jj})$ dB with reference $j$. The scan uses $R$ directly, preserving relative powers. Changing the display reference leaves the scan invariant. The correlation matrix displays $|r_{ij}|$ and its hover value uses the phase of row $i$ relative to column $j$. Reversing the pair conjugates the cross-spectrum and reverses the phase sign in every frequency group.
+$R$ is Hermitian positive semidefinite. The channel table uses $r_{ij}=R_{ij}/\sqrt{R_{ii}R_{jj}}$ and $10\log_{10}(R_{ii}/R_{jj})$ dB with reference $j$. The scan uses $R$ directly, preserving relative powers. Changing the display reference leaves the scan invariant.
+
+The correlation matrix displays $r_{ij}$ at zero lag. **Magnitude** shows $|r_{ij}|$ and **Phase** shows $\arg r_{ij}$, the phase of row $i$ relative to column $j$. **Complex** combines the same cyclic phase scale with brightness driven by $|r_{ij}|$. The phase display is suppressed below $|r_{ij}|=10^{-6}$. Reversing the pair conjugates the cross-spectrum and reverses the phase sign in every frequency group.
+
+If every channel receives a complex multiple of the same waveform, $z_{ik}=a_i s_k$, then $r_{ij}=a_i a_j^*/(|a_i||a_j|)$ for nonzero channels. Every magnitude is one even when the phases differ. With only one selected DFT bin this holds for any nonzero channel samples, including independent noise.
 
 ### Signal and noise modes
 
