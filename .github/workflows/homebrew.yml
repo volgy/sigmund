@@ -20,6 +20,7 @@ jobs:
         with:
           repository: volgy/homebrew-tap
           ref: main
+          fetch-depth: 0
           ssh-key: ${{ secrets.TAP_DEPLOY_KEY }}
 
       - name: Pin the latest stable DMG
@@ -67,4 +68,13 @@ jobs:
           sigmund-server --version | grep -Fx "sigmund-server $VERSION"
 
       - name: Publish the tested cask
-        run: git push origin HEAD:main
+        run: |
+          # Other packages may have shipped while Homebrew was testing this one.
+          base=$(git rev-parse origin/main)
+          git fetch origin main
+          if ! git diff --quiet "$base" FETCH_HEAD -- Casks/sigmund.rb; then
+            echo "::error::Sigmund's cask changed during testing. Rerun to test the new revision."
+            exit 1
+          fi
+          git rebase --onto FETCH_HEAD "$base"
+          git push origin HEAD:main
