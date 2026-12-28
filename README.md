@@ -34,11 +34,11 @@ Alternatively, on an Apple Silicon Mac with macOS 15 or later, use **Homebrew** 
 brew install --cask volgy/tap/sigmund
 ```
 
-If you installed with Homebrew, quit Sigmund and run `brew upgrade --cask sigmund` to update. The in-app download link still offers the DMG.
+To update a Homebrew installation, quit Sigmund and run `brew upgrade --cask sigmund`. When Sigmund detects a Homebrew installation, **About Sigmund** shows the command with a **Copy command** button.
 
 Linux packages are built on Ubuntu 24.04. Windows binaries are unsigned.
 
-Desktop releases check GitHub for a newer stable version in the background at launch and every 24 hours. Relaunching within 24 hours reuses the last result. A gold dot beside the **sigmund** logo indicates an update. Click the logo to read the release notes or choose **Download update**. Your browser downloads the package for your platform. If you see **View release and downloads** instead, choose the package on GitHub. Install it manually when ready.
+Desktop releases check GitHub for a newer stable version in the background at launch and every 24 hours. Relaunching within 24 hours reuses the last result. A gold dot beside the **sigmund** logo indicates an update. Click the logo for release notes and update instructions. For manual installations, choose **Download update** to download the package in your browser. If you see **View release and downloads** instead, choose the package on GitHub. Install it manually when ready.
 
 In **About Sigmund**, you can turn off automatic checks or use **Check for updates** at any time. Development builds only check on request. The web viewer and server do not check for updates.
 

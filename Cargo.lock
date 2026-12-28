@@ -3984,11 +3984,13 @@ dependencies = [
  "serde_json",
  "sigmund-core",
  "sigmund-storage",
+ "tempfile",
  "ureq",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
  "winresource",
+ "xattr",
  "zip",
 ]
 

@@ -64,6 +64,7 @@ jobs:
         run: |
           brew tap volgy/tap "$GITHUB_WORKSPACE"
           brew install --cask volgy/tap/sigmund
+          test "$(/usr/bin/xattr -p com.volgy.sigmund.installer /Applications/Sigmund.app)" = homebrew
           codesign --verify --deep --strict /Applications/Sigmund.app
           sigmund-server --version | grep -Fx "sigmund-server $VERSION"
 

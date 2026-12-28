@@ -18,6 +18,8 @@ CI tests the web build both with the embedded server and under `/sigmund/` with 
 
 After a stable release is published, the [Homebrew workflow](.github/workflows/homebrew.yml) updates only `Casks/sigmund.rb` in [volgy/homebrew-tap](https://github.com/volgy/homebrew-tap). It reads the latest stable release and the DMG's SHA-256 from GitHub, installs the candidate cask on macOS and verifies the app signature and server version before pushing. Pre-releases and development builds skip this step.
 
+The cask marks the installed app with the extended attribute `com.volgy.sigmund.installer=homebrew`. CI verifies the marker after installation. A missing or unreadable marker leaves the viewer's normal download links in place.
+
 To retry independently, run `gh workflow run homebrew.yml --ref main`. It checks the latest stable release even on a rerun and refuses downgrades or a new checksum for the same version. A Homebrew failure does not block Pages or undo the GitHub release.
 
 The `homebrew` environment allows branch `main` and tags matching `v*`. Its `TAP_DEPLOY_KEY` secret is the private half of a write-enabled deploy key on `volgy/homebrew-tap`. The key can write to the entire tap. Keep it separate from the Apple signing credentials and review workflow changes before merging or tagging.

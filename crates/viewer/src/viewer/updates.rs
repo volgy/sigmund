@@ -16,6 +16,16 @@ const RELEASES: &str = "https://github.com/volgy/sigmund/releases";
 const LATEST: &str = "https://api.github.com/repos/volgy/sigmund/releases/latest";
 const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
+#[cfg(target_os = "macos")]
+fn installed_by_homebrew(exe: &std::path::Path) -> bool {
+    // The cask marks the bundle directory, leaving the signed contents untouched.
+    let Some(app) = exe.ancestors().nth(3) else {
+        return false;
+    };
+    app.extension().is_some_and(|ext| ext == "app")
+        && matches!(xattr::get(app, "com.volgy.sigmund.installer"), Ok(Some(value)) if value == b"homebrew")
+}
+
 fn archive(os: &str, arch: &str) -> Option<&'static str> {
     match (os, arch) {
         ("macos", "aarch64") => Some("macos-arm64.dmg"),
@@ -89,6 +99,7 @@ impl Cache {
 
 pub(super) struct Updates {
     current: Version,
+    homebrew: bool,
     dirs: Option<ProjectDirs>,
     automatic: bool,
     cache: Cache,
@@ -115,6 +126,10 @@ impl Updates {
             .unwrap_or_default();
         Self {
             current: Version::parse(env!("CARGO_PKG_VERSION")).unwrap(),
+            #[cfg(target_os = "macos")]
+            homebrew: std::env::current_exe().is_ok_and(|exe| installed_by_homebrew(&exe)),
+            #[cfg(not(target_os = "macos"))]
+            homebrew: false,
             dirs,
             automatic,
             cache,
@@ -173,15 +188,25 @@ impl Updates {
         if let Some(release) = self.available() {
             let version = &release.version;
             ui.colored_label(GOLD, format!("Sigmund {version} is available"));
-            ui.horizontal(|ui| {
-                let notes = format!("{RELEASES}/tag/v{version}");
-                if let Some(url) = release.package() {
+            let notes = format!("{RELEASES}/tag/v{version}");
+            if self.homebrew {
+                const COMMAND: &str = "brew upgrade --cask sigmund";
+                ui.label("Quit Sigmund and run this command in Terminal.");
+                ui.horizontal_wrapped(|ui| {
+                    ui.monospace(COMMAND);
+                    if ui.button("Copy command").clicked() {
+                        ui.ctx().copy_text(COMMAND.to_owned());
+                    }
+                    ui.hyperlink_to("Release notes", notes);
+                });
+            } else if let Some(url) = release.package() {
+                ui.horizontal(|ui| {
                     ui.hyperlink_to("Download update", url);
                     ui.hyperlink_to("Release notes", notes);
-                } else {
-                    ui.hyperlink_to("View release and downloads", notes);
-                }
-            });
+                });
+            } else {
+                ui.hyperlink_to("View release and downloads", notes);
+            }
         }
         ui.horizontal(|ui| {
             if ui
@@ -224,6 +249,50 @@ impl Updates {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_the_homebrew_bundle_marker_selects_the_upgrade_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Sigmund.app");
+        let exe = app.join("Contents/MacOS/sigmund");
+        assert!(!installed_by_homebrew(&exe));
+        fs::create_dir(&app).unwrap();
+        assert!(!installed_by_homebrew(&exe));
+        let key = "com.volgy.sigmund.installer";
+        xattr::set(&app, key, b"other").unwrap();
+        assert!(!installed_by_homebrew(&exe));
+        xattr::set(&app, key, b"homebrew").unwrap();
+        assert!(installed_by_homebrew(&exe));
+    }
+
+    #[test]
+    fn homebrew_updates_offer_a_command_and_keep_release_notes() {
+        use eframe::egui::{RawInput, Shape};
+        let mut updates = Updates::new();
+        let version = Version::new(99, 0, 0);
+        updates.cache.latest = Some(Release {
+            download: download_url(&version),
+            version,
+        });
+        for homebrew in [true, false] {
+            updates.homebrew = homebrew;
+            let output = Context::default().run_ui(RawInput::default(), |ui| updates.show(ui));
+            let shows = |label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == label))
+            };
+            assert_eq!(shows("brew upgrade --cask sigmund"), homebrew);
+            assert_eq!(shows("Copy command"), homebrew);
+            let download = !homebrew && updates.available().unwrap().package().is_some();
+            assert_eq!(shows("Download update"), download);
+            assert_eq!(shows("Release notes"), homebrew || download);
+            assert_eq!(shows("View release and downloads"), !homebrew && !download);
+            output.drop_without_applying_deltas();
+        }
+    }
 
     #[test]
     fn only_stable_releases_with_matching_archives_offer_downloads() {

@@ -26,6 +26,12 @@ semver = { version = "1", features = ["serde"] }
 serde.workspace = true
 ureq = "2.12"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+xattr = "1"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+tempfile = "3"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 rfd = { version = "0.18", default-features = false, features = ["file-handle-inner"] }
 postcard.workspace = true
