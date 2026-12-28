@@ -1,0 +1,70 @@
+name: Update Homebrew cask
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: sigmund-homebrew
+
+jobs:
+  update:
+    if: github.repository == 'volgy/sigmund' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: macos-15
+    timeout-minutes: 15
+    environment: homebrew
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: volgy/homebrew-tap
+          ref: main
+          ssh-key: ${{ secrets.TAP_DEPLOY_KEY }}
+
+      - name: Pin the latest stable DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/volgy/sigmund/releases/latest > "$RUNNER_TEMP/release.json"
+          ruby -rjson - "$RUNNER_TEMP/release.json" <<'RUBY'
+          release = JSON.parse(File.read(ARGV.first))
+          tag = release.fetch("tag_name")
+          abort "Expected a stable release" if release["draft"] || release["prerelease"] || !tag.match?(/\Av\d+\.\d+\.\d+\z/)
+          version = tag.delete_prefix("v")
+          dmg = "sigmund-#{version}-macos-arm64.dmg"
+          asset = release.fetch("assets").find { |a| a["name"] == dmg && a["state"] == "uploaded" }
+          sha = asset&.dig("digest").to_s[/\Asha256:([0-9a-f]{64})\z/, 1]
+          abort "Missing SHA-256 for #{dmg}" unless sha
+
+          path = "Casks/sigmund.rb"
+          cask = File.read(path)
+          current = cask[/^  version "(.*?)"$/, 1] or abort "Missing version"
+          abort "Refusing to downgrade Sigmund" if Gem::Version.new(version) < Gem::Version.new(current)
+          abort "Checksum changed for #{tag}" if current == version && !cask.include?(%Q{sha256 "#{sha}"})
+          cask.sub!(/^  version ".*"$/, %Q{  version "#{version}"})
+          cask.sub!(/^  sha256 ".*"$/, %Q{  sha256 "#{sha}"}) or abort "Missing checksum"
+          File.write(path, cask)
+          File.open(ENV.fetch("GITHUB_ENV"), "a") { |f| f.puts "VERSION=#{version}" }
+          RUBY
+
+      - name: Commit the candidate locally
+        run: |
+          git diff --check
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git diff --quiet -- Casks/sigmund.rb; then
+            git commit -m "Update Sigmund to $VERSION" -- Casks/sigmund.rb
+          fi
+
+      - name: Test the candidate tap on Apple Silicon
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew tap volgy/tap "$GITHUB_WORKSPACE"
+          brew install --cask volgy/tap/sigmund
+          codesign --verify --deep --strict /Applications/Sigmund.app
+          sigmund-server --version | grep -Fx "sigmund-server $VERSION"
+
+      - name: Publish the tested cask
+        run: git push origin HEAD:main

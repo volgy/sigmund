@@ -14,6 +14,14 @@ Set **Settings → Pages → Build and deployment → Source** to **GitHub Actio
 
 CI tests the web build both with the embedded server and under `/sigmund/` with server libraries disabled. After a stable release is published, the `pages` job deploys that standalone copy to [the web viewer](https://volgy.github.io/sigmund/). If deployment fails, rerun the failed job on the latest stable release while its Pages artifact is available.
 
+## Homebrew
+
+After a stable release is published, the [Homebrew workflow](.github/workflows/homebrew.yml) updates only `Casks/sigmund.rb` in [volgy/homebrew-tap](https://github.com/volgy/homebrew-tap). It reads the latest stable release and the DMG's SHA-256 from GitHub, installs the candidate cask on macOS and verifies the app signature and server version before pushing. Pre-releases and development builds skip this step.
+
+To retry independently, run `gh workflow run homebrew.yml --ref main`. It checks the latest stable release even on a rerun and refuses downgrades or a new checksum for the same version. A Homebrew failure does not block Pages or undo the GitHub release.
+
+The `homebrew` environment allows branch `main` and tags matching `v*`. Its `TAP_DEPLOY_KEY` secret is the private half of a write-enabled deploy key on `volgy/homebrew-tap`. The key can write to the entire tap. Keep it separate from the Apple signing credentials and review workflow changes before merging or tagging.
+
 ## Development builds
 
 In **Actions → Build and test → Run workflow**, select the branch. Leave the image checkbox clear for packages only. Alternatively, run one of these commands with GitHub CLI.

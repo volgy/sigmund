@@ -28,6 +28,14 @@ Download the package for your platform from [GitHub Releases](https://github.com
 
 On macOS, quit any running copy of Sigmund, open the DMG and drag **Sigmund** onto **Applications**. Choose **Replace** if updating. Eject the disk image and launch Sigmund from Applications. Release DMGs are signed with Developer ID and notarized by Apple. Manual development builds use ad hoc signing, so macOS may block their first launch.
 
+Alternatively, on an Apple Silicon Mac with macOS 15 or later, use **Homebrew** to install the same signed app from [volgy/tap](https://github.com/volgy/homebrew-tap) and put `sigmund-server` on your path.
+
+```sh
+brew install --cask volgy/tap/sigmund
+```
+
+If you installed with Homebrew, quit Sigmund and run `brew upgrade --cask sigmund` to update. The in-app download link still offers the DMG.
+
 Linux packages are built on Ubuntu 24.04. Windows binaries are unsigned.
 
 Desktop releases check GitHub for a newer stable version in the background at launch and every 24 hours. Relaunching within 24 hours reuses the last result. A gold dot beside the **sigmund** logo indicates an update. Click the logo to read the release notes or choose **Download update**. Your browser downloads the package for your platform. If you see **View release and downloads** instead, choose the package on GitHub. Install it manually when ready.

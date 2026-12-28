@@ -226,6 +226,11 @@ jobs:
       kind: ${{ needs.web.outputs.kind }}
       image: ${{ needs.web.outputs.image }}
 
+  homebrew:
+    needs: [web, publish]
+    if: needs.web.outputs.kind == 'stable'
+    uses: ./.github/workflows/homebrew.yml
+
   pages:
     needs: [web, publish]
     if: needs.web.outputs.kind == 'stable'
