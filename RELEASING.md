@@ -79,7 +79,7 @@ The local hook checks the branch name. CI checks the tag against the fetched mai
 
 ## Publication and recovery
 
-Both Linux runners test a local container. The publication job combines the tested Linux server binaries into one multi-platform image. The Dockerfile expects a build context containing `amd64/sigmund-server` and `arm64/sigmund-server`. A local native build needs only its matching directory.
+Both Linux runners test a local container. The publication job combines the tested Linux server binaries into one multi-platform image. The Dockerfile expects a build context containing `LICENSE`, `amd64/sigmund-server` and `arm64/sigmund-server`. A local native build needs `LICENSE` and the directory for its architecture.
 
 After GHCR accepts the image, GitHub Actions uploads the four packages and SHA256SUMS to a draft and publishes it automatically. A failure between these operations can leave an image live before the GitHub release. Re-run failed jobs on the same run to finish an incomplete draft. Published release assets are left intact. Avoid rerunning older stable image jobs because they update the moving tags.
 

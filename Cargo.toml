@@ -1,6 +1,7 @@
 [workspace.package]
 version = "0.6.3"
 edition = "2024"
+license = "GPL-3.0-only"
 
 [workspace]
 members = ["crates/core", "crates/viewer", "crates/server", "crates/storage"]

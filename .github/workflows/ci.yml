@@ -103,6 +103,7 @@ jobs:
         run: |
           arch=$(dpkg --print-architecture)
           mkdir -p "image/$arch" recordings
+          cp LICENSE image/
           cp "target/$PROFILE/sigmund-server" "image/$arch/"
           docker build -f Dockerfile -t sigmund:test image
           docker run --rm --read-only sigmund:test --dump-config > server.toml
@@ -112,6 +113,7 @@ jobs:
             -e SIGMUND_CONFIG=/etc/sigmund.toml sigmund:test
           trap 'docker logs viewer; docker rm -f viewer' EXIT
           docker exec viewer grep -q '^-----BEGIN CERTIFICATE-----' /etc/ssl/certs/ca-certificates.crt
+          docker exec viewer cat /usr/share/doc/sigmund/LICENSE | cmp LICENSE -
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/ | cmp dist/index.html -
           docker logs viewer | grep -F '1 libraries'
           if [[ "$arch" == amd64 ]]; then
@@ -153,9 +155,9 @@ jobs:
           ./macos/dmg.sh
           mv target/release/Sigmund.dmg "$PACKAGE.dmg"
       - if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && runner.os == 'Windows'
-        run: Compress-Archive -Path target/release/sigmund.exe,target/release/sigmund-server.exe -DestinationPath "$env:PACKAGE.zip"
+        run: Compress-Archive -Path LICENSE,target/release/sigmund.exe,target/release/sigmund-server.exe -DestinationPath "$env:PACKAGE.zip"
       - if: (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && runner.os == 'Linux'
-        run: tar -czf "$PACKAGE.tar.gz" -C target/release sigmund sigmund-server
+        run: tar -czf "$PACKAGE.tar.gz" LICENSE -C target/release sigmund sigmund-server
       - if: (github.ref_type == 'tag' && runner.os != 'macOS') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

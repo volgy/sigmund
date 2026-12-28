@@ -8,6 +8,7 @@ contents=$bundle/Contents
 mkdir -p "$contents/MacOS" "$contents/Resources" target/sigmund.iconset
 cp target/release/sigmund target/release/sigmund-server "$contents/MacOS/"
 cp macos/Info.plist "$contents/Info.plist"
+cp LICENSE "$contents/Resources/LICENSE"
 version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="sigmund"))')
 # Keep bundle versions numeric. About shows the full pre-release or development ID.
 plutil -replace CFBundleShortVersionString -string "${version%%-*}" "$contents/Info.plist"

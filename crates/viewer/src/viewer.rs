@@ -165,6 +165,8 @@ struct About {
 }
 
 impl About {
+    const REPOSITORY: &str = "https://github.com/volgy/sigmund";
+
     fn new(ctx: &Context, scope: Option<&Scope>) -> Self {
         // GitHub's white Invertocat from https://brand.github.com/foundations/logo
         let mark = image::load_from_memory(include_bytes!("../../../design/github-mark-white.png"))
@@ -199,18 +201,35 @@ impl About {
     }
 
     fn github_link(&self, ui: &mut Ui) -> eframe::egui::Response {
-        const REPOSITORY: &str = "https://github.com/volgy/sigmund";
         let logo = Image::new(&self.github).fit_to_original_size(0.5);
         let link = ui
             .add(Button::new(logo).frame_when_inactive(false))
-            .on_hover_text(REPOSITORY);
+            .on_hover_text(Self::REPOSITORY);
         link.widget_info(|| {
             WidgetInfo::labeled(WidgetType::Link, ui.is_enabled(), "Sigmund on GitHub")
         });
         if link.clicked() {
-            ui.ctx().open_url(OpenUrl::new_tab(REPOSITORY));
+            ui.ctx().open_url(OpenUrl::new_tab(Self::REPOSITORY));
         }
         link
+    }
+
+    fn license(ui: &mut Ui) {
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("© 2026 Peter Volgyesi");
+            let source = match sigmund_core::COMMIT {
+                "unknown" => Self::REPOSITORY.to_owned(),
+                sha => format!("{}/tree/{sha}", Self::REPOSITORY),
+            };
+            ui.hyperlink_to("Source code", source);
+        });
+        ui.label("You may redistribute Sigmund under the license below. No warranty.");
+        ui.collapsing("GNU General Public License v3 only", |ui| {
+            ScrollArea::vertical().max_height(200.).show(ui, |ui| {
+                ui.add(Label::new(include_str!("../../../LICENSE")).wrap());
+            });
+        });
     }
 }
 
@@ -251,6 +270,7 @@ impl Viewer {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 self.updates.show(ui);
+                About::license(ui);
             });
         if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.about = None;

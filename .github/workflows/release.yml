@@ -34,6 +34,7 @@ jobs:
           TAG: ${{ inputs.image }}
         run: |
           mkdir -p image/{amd64,arm64}
+          cp LICENSE image/
           tar -xzf "sigmund-$VERSION-linux-x86_64.tar.gz" -C image/amd64 sigmund-server
           tar -xzf "sigmund-$VERSION-linux-arm64.tar.gz" -C image/arm64 sigmund-server
           repo="ghcr.io/${GITHUB_REPOSITORY,,}"

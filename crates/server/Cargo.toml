@@ -2,6 +2,7 @@
 name = "sigmund-server"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [features]
 embed-web = []

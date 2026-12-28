@@ -342,3 +342,11 @@ cargo test --locked -p sigmund-storage -- --nocapture
 cargo build --locked -p sigmund-server --features embed-web
 node scripts/smoke.mjs target/debug/sigmund-server
 ```
+
+## License
+
+Copyright © 2026 Peter Volgyesi.
+
+You may redistribute and modify Sigmund under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). Sigmund comes without any warranty. Third-party components retain their respective licenses.
+
+Open **About Sigmund** for the license text and a link to the viewer source. For a released server or desktop package, use the matching tag on [GitHub Releases](https://github.com/volgy/sigmund/releases).
