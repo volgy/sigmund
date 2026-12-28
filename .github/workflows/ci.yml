@@ -228,8 +228,15 @@ jobs:
 
   homebrew:
     needs: [web, publish]
-    if: needs.web.outputs.kind == 'stable'
+    if: >-
+      !cancelled() && needs.web.result == 'success' &&
+      ((needs.publish.result == 'success' && needs.web.outputs.kind == 'stable') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.publish_image))
     uses: ./.github/workflows/homebrew.yml
+    # Allow the called job to resolve its homebrew environment secret.
+    secrets: inherit
+    with:
+      dry_run: ${{ github.event_name == 'workflow_dispatch' }}
 
   pages:
     needs: [web, publish]

@@ -2,6 +2,10 @@ name: Update Homebrew cask
 
 on:
   workflow_call:
+    inputs:
+      dry_run:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -16,6 +20,15 @@ jobs:
     timeout-minutes: 15
     environment: homebrew
     steps:
+      - name: Require the tap deploy key
+        env:
+          HAS_KEY: ${{ secrets.TAP_DEPLOY_KEY != '' }}
+        run: |
+          if [[ "$HAS_KEY" != true ]]; then
+            echo "::error::Missing TAP_DEPLOY_KEY in the homebrew environment."
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: volgy/homebrew-tap
@@ -68,7 +81,9 @@ jobs:
           codesign --verify --deep --strict /Applications/Sigmund.app
           sigmund-server --version | grep -Fx "sigmund-server $VERSION"
 
-      - name: Publish the tested cask
+      - name: Check or publish the tested cask
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           # Other packages may have shipped while Homebrew was testing this one.
           base=$(git rev-parse origin/main)
@@ -78,4 +93,8 @@ jobs:
             exit 1
           fi
           git rebase --onto FETCH_HEAD "$base"
-          git push origin HEAD:main
+          if [[ "$DRY_RUN" == true ]]; then
+            git push --dry-run origin HEAD:main
+          else
+            git push origin HEAD:main
+          fi
