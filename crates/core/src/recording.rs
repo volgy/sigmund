@@ -86,6 +86,7 @@ pub struct Source {
     pub offset: u64,
     pub captures: Vec<Segment>,
     pub meta: Option<Metadata>,
+    original_metadata: Option<Vec<u8>>,
 }
 enum Data {
     File(Input),
@@ -122,6 +123,15 @@ impl Segment {
 }
 
 impl Source {
+    pub(crate) fn metadata_document(&self) -> Result<String> {
+        let meta = self.meta.as_ref().context("Missing recording metadata")?;
+        // Only generated demos lack an original document.
+        match meta.original_bytes().or(self.original_metadata.as_deref()) {
+            Some(bytes) => Ok(std::str::from_utf8(bytes)?.to_owned()),
+            None => Ok(String::from_utf8(meta.to_vec()?)?),
+        }
+    }
+
     pub fn frame_size(&self) -> usize {
         self.fmt.width * 2 * self.lanes
     }
@@ -247,6 +257,17 @@ pub fn is_sigmf(path: &Path) -> bool {
         Some("sigmf-meta" | "sigmf-data" | "sigmf-collection")
     )
 }
+
+fn parse_metadata(bytes: &[u8]) -> Result<Metadata> {
+    match Metadata::from_slice(bytes) {
+        Ok(meta) => Ok(meta),
+        // wcsng-sigmf 0.1.1 caps its reader at 1 MB. For larger files use
+        // the same typed model under Input::metadata_bytes' 64 MiB limit.
+        Err(sigmf::SigmfError::ResourceLimit(_)) => Ok(serde_json::from_slice(bytes)?),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Report the companions we can identify from an incomplete browser selection.
 pub fn missing_files(path: &Path, get: impl Fn(&Path) -> Option<Input>) -> Vec<String> {
     let mut missing = Vec::new();
@@ -272,11 +293,7 @@ pub fn missing_files(path: &Path, get: impl Fn(&Path) -> Option<Input>) -> Vec<S
             missing.push(p.display().to_string());
             continue;
         };
-        if let Some(m) = f
-            .metadata_bytes()
-            .ok()
-            .and_then(|b| Metadata::from_slice(&b).ok())
-        {
+        if let Ok(m) = f.metadata_bytes().and_then(|b| parse_metadata(&b)) {
             let data = m
                 .global()
                 .dataset
@@ -385,7 +402,7 @@ impl Session {
                 )
             }
             digest.update(&bytes);
-            let m = Metadata::from_slice(&bytes)?;
+            let m = parse_metadata(&bytes)?;
             let g = m.global();
             extensions(g.extensions.as_deref())?;
             ensure!(g.metadata_only != Some(true), "Metadata-only recording");
@@ -475,6 +492,8 @@ impl Session {
                 datatype,
                 offset,
                 captures,
+                // Direct Serde deserialization doesn't retain the file bytes.
+                original_metadata: m.original_bytes().is_none().then_some(bytes),
                 meta: Some(m),
             });
         }
@@ -550,6 +569,7 @@ impl Session {
                 index: None,
             }],
             meta: Some(Metadata::new(global, annotations, vec![capture])),
+            original_metadata: None,
         };
         Arc::new(Self {
             name: name.into(),

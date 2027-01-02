@@ -624,6 +624,46 @@ fn browser_companions_and_sigmf_only() {
     );
 }
 
+#[test]
+fn large_member_preserves_annotations_and_original_metadata() -> anyhow::Result<()> {
+    use sigmund_core::{recording::missing_files, storage::Input};
+    let dir = tempfile::tempdir()?;
+    let file = |name: &str| dir.path().join(name);
+    let meta = serde_json::to_string_pretty(&json!({
+        "global": {"core:version":"1.2.6", "core:datatype":"ci8",
+            "core:sample_rate":1e6, "core:dataset":"packets.iq"},
+        "captures": [{"core:sample_start":0}],
+        "annotations": [{"core:sample_start":1, "core:label":"packet",
+            "test:payload":"x".repeat(1_000_000)}]
+    }))?;
+    fs::write(file("rx.sigmf-meta"), &meta)?;
+    let hash = format!("{:x}", Sha512::digest(&meta));
+    let collection = std::path::Path::new("set.sigmf-collection");
+    let path = dir.path().join(collection);
+    fs::write(
+        &path,
+        json!({"collection": {
+            "core:version":"1.2.6", "core:streams":[{"name":"rx","hash":hash}]
+        }})
+        .to_string(),
+    )?;
+    let get = |p: &std::path::Path| Input::disk(&dir.path().join(p)).ok();
+    assert_eq!(missing_files(collection, get), ["packets.iq"]);
+    fs::write(file("packets.iq"), [0; 4])?;
+    let session = Session::open(&path)?;
+    let Reply::Annotations(tracks) = session.analyze(Job::Annotations(1))? else {
+        panic!()
+    };
+    assert_eq!(tracks[0].items[0].label, "packet");
+    let Reply::Metadata { document, .. } =
+        session.analyze(Job::Metadata(MetadataTarget::Channel(0)))?
+    else {
+        panic!()
+    };
+    assert!(document == meta);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn timestamped_collection_resolves_explicit_dataset_and_missing_companions() -> anyhow::Result<()> {

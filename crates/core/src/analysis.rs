@@ -366,15 +366,7 @@ impl Session {
                     MetadataTarget::Collection => self.collection.clone(),
                     MetadataTarget::Channel(ch) => {
                         let &(source, _) = self.channels.get(ch).context("Unknown channel")?;
-                        let meta = self.sources[source]
-                            .meta
-                            .as_ref()
-                            .context("Missing recording metadata")?;
-                        // Preserve file metadata verbatim. Generated demos have no original file.
-                        Some(match meta.original_bytes() {
-                            Some(bytes) => std::str::from_utf8(bytes)?.to_owned(),
-                            None => String::from_utf8(meta.to_vec()?)?,
-                        })
+                        Some(self.sources[source].metadata_document()?)
                     }
                 };
                 Ok(Reply::Metadata {
